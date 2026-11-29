@@ -1,7 +1,7 @@
 // The pinned dashboard: the chore-list card shared by /list and the pin, and
 // the schedule/emoji text helpers everything renders chores with.
 
-import { sendMessage, editMessage, esc, pinMessage, unpinMessage, removePinned, messageIsGone,
+import { tg, sendMessage, editMessage, esc, pinMessage, unpinMessage, removePinned, messageIsGone,
          SWEEP_QUEUE, flushSweepRecords } from './tg.js';
 import { fmtLocal, fmtShort, fmtClock, fmtTime, localParts, DAY_NAMES } from './time.js';
 import { isScored } from './household.js';
@@ -402,6 +402,35 @@ async function moveBoardAbovePad(env, chatId, boardId, padId, html) {
   await drawPad(env, chatId);
   // A board replaced meanwhile is already drawn; the old id must not be edited.
   return current !== boardId;
+}
+
+// The board should be the top pin, the pad one tap under it. The saved ids
+// can say so while Telegram shows otherwise (a swap that failed half way, a
+// pin lost on the way), and nothing else would notice, so this asks Telegram.
+// A pad on top is put back under the board; a newer pin a person made, or one
+// the bot lost track of, is left alone (POST /admin?board retires those).
+// Returns 'ok', 'fixed', 'other' or 'unknown'.
+export async function checkBoardOnTop(env, chatId) {
+  const row = await env.DB.prepare('SELECT dashboard_msg_id, quick_msg_id FROM settings WHERE chat_id = ?')
+    .bind(chatId).first();
+  const board = row && row.dashboard_msg_id;
+  const pad = row && row.quick_msg_id;
+  if (!board || !pad) return 'ok';
+  const chat = await tg(env, 'getChat', { chat_id: chatId });
+  if (!chat.ok) return 'unknown';
+  const top = chat.result.pinned_message ? chat.result.pinned_message.message_id : null;
+  if (top === board) return 'ok';
+  if (top && top !== pad) return 'other';
+  console.log(`board is not the top pin in chat ${chatId}: top=${top || 'none'}, board=${board}, pad=${pad} — repairing`);
+  if (pad > board) {
+    // The pad is the newer message: the board's draw trades places and re-pins both.
+    await drawDashboard(env, chatId);
+  } else {
+    // The board is newer but lost its pin (or both did): pinning brings it back on top.
+    if (!top) await pinMessage(env, chatId, pad);
+    await pinMessage(env, chatId, board);
+  }
+  return 'fixed';
 }
 
 async function drawDashboard(env, chatId) {

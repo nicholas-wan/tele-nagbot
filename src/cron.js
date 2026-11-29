@@ -5,7 +5,7 @@ import { sendMessage, deleteMessage, editMessage, esc, mentionHtml, deleteEpheme
 import { getTz, isScored, primeTz } from './household.js';
 import { nagButtons, nagHtml, overdueHtml, nagChat, sendNag, deleteNag, deleteNagRef, isOverdue,
          OVERDUE_NAG_MIN } from './nag.js';
-import { updateDashboard, deferBoards, flushBoards } from './dashboard.js';
+import { updateDashboard, deferBoards, flushBoards, checkBoardOnTop } from './dashboard.js';
 import { drawPad } from './quick.js';
 import { choreStats, winnerStreak, tallyText } from './stats.js';
 import { bonusLine } from './bonus.js';
@@ -110,12 +110,34 @@ export async function runCron(env) {
   const started = Date.now();
   await flushBoards(tick);
   took.push(`late boards ${Date.now() - started}ms`);
+  // On the hour, after every board this tick drew: is the board still the top pin?
+  if (now % 3600000 < 60000) {
+    const pinsStarted = Date.now();
+    try {
+      await checkPins(env, due.chats);
+    } catch (e) {
+      console.log(`cron step pins failed: ${e.stack || e}`);
+    }
+    took.push(`pins ${Date.now() - pinsStarted}ms`);
+  }
   // A slow tick says where its time went, for `wrangler tail` and Workers
   // Logs; a normal one stays quiet.
   if (Date.now() - now > SLOW_TICK_MS) console.log(`slow cron tick ${Date.now() - now}ms: ${took.join(', ')}`);
 }
 
 const SLOW_TICK_MS = 3000;
+
+// The hourly top-pin check, one chat at a time so one failing spares the rest.
+export async function checkPins(env, chats = null) {
+  chats ??= await cronChats(env);
+  for (const chatId of chats) {
+    try {
+      await checkBoardOnTop(env, chatId);
+    } catch (e) {
+      console.log(`top pin check failed for chat ${chatId}: ${e.stack || e}`);
+    }
+  }
+}
 
 // Deletes every recorded bot message whose day is up, each through the method
 // its kind requires. A message someone already dismissed with OK just makes
