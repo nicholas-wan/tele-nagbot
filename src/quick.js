@@ -174,7 +174,7 @@ const USAGE = '⚡ <b>Quick log</b>\n' +
   '<code>/quick</code> — pin the pad (again)\n' +
   '<code>/quick add vacuum</code> — add a button\n' +
   '<code>/quick remove vacuum</code> — take one off\n' +
-  'A tap logs 1 ✅ for whoever taps. Never a bonus.';
+  'A tap logs 1 ✅ for whoever taps.';
 
 const NO_PIN = 'I could not pin it: give me the Pin Messages admin right, then send /quick.';
 

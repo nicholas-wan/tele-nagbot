@@ -305,6 +305,33 @@ function keptSourceId(cb) {
   return hit ? +hit[1] : null;
 }
 
+// OK on a Done's receipt (or a digest's) puts the cat stickers that
+// celebrated it away too, rather than leaving them on alone for two hours. The
+// firings are the ones its ↩️ Not done buttons carry; only a done firing of
+// this chat gives its sticker up, and the clear is guarded on the id read, so
+// a double tap deletes each once. Never throws: the OK has already landed.
+async function takeCelebrations(env, cb) {
+  const rows = (cb.message.reply_markup && cb.message.reply_markup.inline_keyboard) || [];
+  const ids = rows.flat().map((b) => String(b.callback_data || '').match(/^nd:([0-9]+)$/))
+    .filter(Boolean).map((m) => +m[1]);
+  if (!ids.length) return;
+  const chatId = cb.message.chat.id;
+  try {
+    const { results } = await env.DB.prepare(
+      `SELECT id, last_sticker_id, nag_chat_id, chat_id FROM firings
+       WHERE id IN (${ids.map(() => '?').join(',')}) AND state = 'done' AND last_sticker_id IS NOT NULL
+         AND (chat_id = ? OR nag_chat_id = ?)`
+    ).bind(...ids, chatId, chatId).all();
+    await Promise.all((results || []).map(async (f) => {
+      const cleared = await env.DB.prepare('UPDATE firings SET last_sticker_id = NULL WHERE id = ? AND last_sticker_id = ?')
+        .bind(f.id, f.last_sticker_id).run();
+      if (cleared.meta.changes) await deleteMessage(env, nagChat(f), f.last_sticker_id);
+    }));
+  } catch (e) {
+    console.log(`OK sticker delete failed for chat ${chatId}: ${e}`);
+  }
+}
+
 function digestIds(cb, tapped) {
   const rows = (cb.message.reply_markup && cb.message.reply_markup.inline_keyboard) || [];
   const carried = rows.flat().map((b) => String(b.callback_data || '').match(/^(?:dg|nd):([0-9]+)$/))
@@ -1116,6 +1143,7 @@ async function handleCallback(env, cb) {
     await Promise.all([
       okm[1] ? dismissKept(env, cb.message.chat.id, +okm[1]) : null,
       deleteRef(env, ctx, cb.message.chat.id, ref),
+      takeCelebrations(env, cb),
     ]);
     return;
   }

@@ -77,9 +77,9 @@ describe('the window', () => {
     expect(bonusLine(BEFORE - 7 * DAY, BEFORE, TZ)).toBe(null);
     expect(bonusLine(POPPY_BONUS.until, AFTER, TZ)).toBe(null);
     expect(bonusLine(BEFORE, IN, TZ, { now: IN }))
-      .toBe("🐾 <b>Poppy bonus</b>: chores @Dodgerblueee does alone count ×2 through Wed, Jun 30, 2027");
+      .toBe("🐾 <b>Poppy bonus</b>: @Dodgerblueee ×2");
     expect(bonusLine(BEFORE, IN, TZ, { now: AFTER, html: false }))
-      .toBe("🐾 Poppy bonus: chores @Dodgerblueee does alone counted ×2 through Wed, Jun 30, 2027");
+      .toBe("🐾 Poppy bonus: @Dodgerblueee ×2 (ended)");
   });
 });
 
@@ -121,7 +121,7 @@ describe('/stats', () => {
     done('@Dodgerblueee', WED - HOUR, 3);
     done('@nicholaswan', WED - 2 * HOUR, 5);
     const html = await statsHtml(env, 1, TZ, 'week');
-    expect(html).toContain("🐾 <b>Poppy bonus</b>: chores @Dodgerblueee does alone count ×2 through Wed, Jun 30, 2027");
+    expect(html).toContain("🐾 <b>Poppy bonus</b>: @Dodgerblueee ×2");
     expect(html).toContain('🥇 <b>@Dodgerblueee</b> — 6 pts · 3 ✅');
     expect(html).toContain('🥈 <b>@nicholaswan</b> — 5 pts · 5 ✅');
   });
@@ -149,7 +149,7 @@ describe('the Sunday recap', () => {
     done('@Dodgerblueee', SUN_8PM - DAY, 3);
     done('@nicholaswan', SUN_8PM - DAY, 5);
     const text = await recap();
-    expect(text).toContain("🐾 <b>Poppy bonus</b>: chores @Dodgerblueee does alone count ×2 through Wed, Jun 30, 2027");
+    expect(text).toContain("🐾 <b>Poppy bonus</b>: @Dodgerblueee ×2");
     expect(text).toContain('🥇 @Dodgerblueee takes the week with 6 pts · 3 ✅!');
     expect(text).toContain('• @nicholaswan: 5 pts · 5 ✅');
   });

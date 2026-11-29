@@ -32,14 +32,12 @@ export function pointsFor(row, who) {
 }
 
 // The boards' one line about it, or null for a week (since, until] it does
-// not touch: "🐾 Poppy bonus: chores @Dodgerblueee does alone count ×2 through
-// Wed, Jun 30, 2027", in the past tense once it has ended (a Last week tab still shows
-// it). Bold in Telegram's HTML, plain for the Mini App.
+// not touch: "🐾 Poppy bonus: @Dodgerblueee ×2", "(ended)" once it is over
+// (a Last week tab still shows it). Kept short on purpose: the household knows
+// what it is. Bold in Telegram's HTML, plain for the Mini App.
 export function bonusLine(since, until, tz, { html = true, now = Date.now() } = {}) {
   if (!(POPPY_BONUS.from < until && POPPY_BONUS.until > since)) return null;
-  const last = new Date(POPPY_BONUS.until - 1)
-    .toLocaleDateString('en-US', { timeZone: tz, weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' });
   const name = html ? `<b>${POPPY_BONUS.name}</b>` : POPPY_BONUS.name;
-  const verb = now >= POPPY_BONUS.until ? 'counted' : 'count';
-  return `🐾 ${name}: chores ${POPPY_BONUS.who} does alone ${verb} ×${POPPY_BONUS.multiplier} through ${last}`;
+  const ended = now >= POPPY_BONUS.until ? ' (ended)' : '';
+  return `🐾 ${name}: ${POPPY_BONUS.who} ×${POPPY_BONUS.multiplier}${ended}`;
 }

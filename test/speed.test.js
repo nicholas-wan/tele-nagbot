@@ -94,7 +94,7 @@ async function tap(data, messageId = 700, update = {}) {
     method: 'POST',
     headers: { 'X-Telegram-Bot-Api-Secret-Token': 'hook' },
     body: JSON.stringify({ update_id: update.update_id || updateId++, callback_query: {
-      id: `cb-${data}`, data, from: update.from || nick, message: { message_id: messageId, chat: { id: 1 } },
+      id: `cb-${data}`, data, from: update.from || nick, message: { message_id: messageId, chat: { id: 1 }, reply_markup: update.markup },
     } }),
   }), env, ctx());
   const text = await response.text();
@@ -1002,6 +1002,37 @@ describe('the chat\'s timezone and stickers', () => {
     expect(second).toBeGreaterThan(first);
     expect(calls.filter((c) => c.method === 'sendSticker')).toHaveLength(2);
     expect(calls.filter((c) => c.method === 'deleteMessage').map((c) => c.body.message_id)).not.toContain(second);
+  });
+
+  // 30 Nov 2026: OK put the receipt away and left the cat sticker on its own.
+  const receipt = { inline_keyboard: [[{ text: '↩️ Not done', callback_data: 'nd:5' }, { text: '✅ OK', callback_data: 'ok' }]] };
+  it("go with the receipt's ✅ OK, once however often it is tapped", async () => {
+    await tap('d:5');
+    await settle();
+    const sticker = firing().last_sticker_id;
+    expect(sticker).toBeGreaterThan(0);
+    calls.length = 0;
+    await tap('ok', 700, { markup: receipt });
+    await settle();
+    const deleted = () => calls.filter((c) => c.method === 'deleteMessage').map((c) => c.body.message_id);
+    expect(deleted().sort((a, b) => a - b)).toEqual([700, sticker].sort((a, b) => a - b));
+    expect(firing().last_sticker_id).toBe(null);
+    calls.length = 0;
+    await tap('ok', 700, { markup: receipt });
+    await settle();
+    expect(deleted()).toEqual([700]);
+  });
+
+  it("stay when the receipt's OK carries a firing of another chat", async () => {
+    await tap('d:5');
+    await settle();
+    const sticker = firing().last_sticker_id;
+    sql.exec('UPDATE firings SET chat_id = 999, nag_chat_id = NULL WHERE id = 5');
+    calls.length = 0;
+    await tap('ok', 700, { markup: receipt });
+    await settle();
+    expect(calls.filter((c) => c.method === 'deleteMessage').map((c) => c.body.message_id)).toEqual([700]);
+    expect(firing().last_sticker_id).toBe(sticker);
   });
 
   it('is taken straight back when the undo beats it to the database', async () => {
