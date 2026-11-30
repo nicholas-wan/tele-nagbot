@@ -1,5 +1,6 @@
-// The quick-log pad (15 Nov 2026): a pinned message of one-tap buttons for
-// jobs that are not scheduled chores. Real SQLite behind the D1 shim.
+// The quick-log pad (15 Nov 2026): a message of one-tap buttons for jobs that
+// are not scheduled chores, kept at the bottom of the chat since 30 Nov 2026
+// (it was a pin). Real SQLite behind the D1 shim.
 import { DatabaseSync } from 'node:sqlite';
 import { readFileSync } from 'node:fs';
 import { beforeEach, afterEach, describe, it, expect, vi } from 'vitest';
@@ -52,11 +53,11 @@ async function setUp() {
 }
 
 describe('the pad', () => {
-  it('is sent, pinned and kept off the sweep by the first /quick add', async () => {
+  it('is sent, not pinned, and kept off the sweep by the first /quick add', async () => {
     await command('/quick add vacuum');
     const pad = sentTo('sendMessage').find((c) => /Quick log/.test(c.body.text));
     expect(pad.body.reply_markup.inline_keyboard).toEqual([[{ text: '🧹 Vacuum', callback_data: `q:${buttons()[0].id}` }]]);
-    expect(sentTo('pinChatMessage').map((c) => c.body.message_id)).toEqual([padId()]);
+    expect(sentTo('pinChatMessage')).toEqual([]);
     expect(sql.prepare('SELECT COUNT(*) AS n FROM sent_messages WHERE message_id = ?').get(padId()).n).toBe(0);
   });
 
@@ -112,162 +113,93 @@ describe('the pad', () => {
     expect(sentTo('sendMessage').filter((c) => /Quick log/.test(c.body.text))).toHaveLength(0);
   });
 
-  describe('sitting under the board', () => {
-    const ids = () => sql.prepare('SELECT dashboard_msg_id AS board, quick_msg_id AS pad FROM settings WHERE chat_id = 1').get();
-    const addChore = () => sql.prepare(`INSERT INTO reminders (id, chat_id, display_num, text, schedule_kind, schedule_detail,
-      nag_intervals, next_fire_at, paused, created_at, scored) VALUES (8, 1, 1, 'slutbed', 'interval',
-      '{"days":7,"h":19,"mi":0}', '[15,30,60]', ?, 0, ?, 1)`).run(NOW + 86400000, NOW - 86400000);
+  describe('at the bottom of the chat', () => {
     const textOf = (id) => sentTo('editMessageText').filter((c) => c.body.message_id === id).at(-1).body.text;
+    const botSent = (id, ephemeral = 0) => sql.prepare(`INSERT INTO sent_messages
+      (chat_id, message_id, is_ephemeral, delete_after, created_at) VALUES (1, ?, ?, ?, ?)`)
+      .run(id, ephemeral, NOW + 86400000, NOW);
+    const personSaid = (id, at = NOW) => sql.prepare(`INSERT INTO webhook_updates (update_id, payload, state, received_at)
+      VALUES (?, ?, 'done', ?)`).run(id, JSON.stringify({ update_id: id,
+      message: { message_id: id, chat: { id: 1, type: 'supergroup' }, from: nick, text: 'hi' } }), at);
+    const float = async () => (await import('../src/quick.js')).floatPads(env, NOW);
 
-    it('trades messages with an older board, so the board is the top pin', async () => {
-      const { updateDashboard } = await import('../src/dashboard.js');
+    it('moves under a newer bot message: sent again, the old one deleted', async () => {
       await setUp();
       const pad = padId();
-      addChore();
-      sql.exec('UPDATE settings SET dashboard_msg_id = 42 WHERE chat_id = 1');
-      await updateDashboard(env, 1);
-      expect(ids()).toEqual({ board: pad, pad: 42 });
-      expect(textOf(pad)).toContain('Chores');
-      expect(textOf(42)).toContain('Quick log');
-      // In order now: an ordinary redraw edits the board alone.
-      calls.length = 0;
-      await updateDashboard(env, 1);
-      expect(sentTo('editMessageText').map((c) => c.body.message_id)).toEqual([pad]);
+      botSent(pad + 1);
+      await float();
+      expect(padId()).toBeGreaterThan(pad + 1);
+      expect(sentTo('sendMessage').filter((c) => /Quick log/.test(c.body.text))).toHaveLength(1);
+      expect(sentTo('deleteMessage').map((c) => c.body.message_id)).toEqual([pad]);
+      expect(sentTo('pinChatMessage')).toEqual([]);
     });
 
-    it('keeps both as they were when the board cannot be drawn into the pad', async () => {
-      const { updateDashboard } = await import('../src/dashboard.js');
+    it("moves under a person's newer message too", async () => {
       await setUp();
       const pad = padId();
-      addChore();
-      sql.exec('UPDATE settings SET dashboard_msg_id = 42 WHERE chat_id = 1');
+      personSaid(pad + 1);
+      await float();
+      expect(padId()).not.toBe(pad);
+    });
+
+    it('stays put when it is already the last message', async () => {
+      await setUp();
+      const pad = padId();
+      // The "Added" replies were sent after it.
+      sql.exec('DELETE FROM sent_messages');
+      botSent(pad - 1);
+      personSaid(pad - 2);
+      // A person's message from long ago, or an ephemeral id, says nothing.
+      personSaid(pad + 5, NOW - 3600000);
+      botSent(pad + 6, 1);
+      await float();
+      expect(padId()).toBe(pad);
+      expect(calls).toEqual([]);
+    });
+
+    it('takes an old pinned pad Telegram will not delete off the pin bar, blanked', async () => {
+      await setUp();
+      const pad = padId();
+      botSent(pad + 1);
       fetch.mockImplementation(async (url, init) => {
         const body = JSON.parse(init.body);
         calls.push({ url: String(url), body });
-        if (String(url).endsWith('/editMessageText') && body.message_id === pad) {
-          return new Response(JSON.stringify({ ok: false, description: 'Too Many Requests' }));
+        if (String(url).endsWith('/deleteMessage') && body.message_id === pad) {
+          return new Response(JSON.stringify({ ok: false, description: "Bad Request: message can't be deleted" }));
         }
         return new Response(JSON.stringify({ ok: true, result: { message_id: nextId++ } }));
       });
-      await updateDashboard(env, 1);
-      expect(ids()).toEqual({ board: 42, pad });
-      // The ordinary draw has put the board back over the pad drawn on it.
-      expect(textOf(42)).toContain('Chores');
-    });
-
-    it('pins both after a swap, since either may have lost its pin', async () => {
-      const { updateDashboard } = await import('../src/dashboard.js');
-      await setUp();
-      const pad = padId();
-      addChore();
-      sql.exec('UPDATE settings SET dashboard_msg_id = 42 WHERE chat_id = 1');
-      calls.length = 0;
-      await updateDashboard(env, 1);
-      expect(sentTo('pinChatMessage').map((c) => c.body.message_id).sort((a, b) => a - b)).toEqual([42, pad]);
-    });
-
-    it('never draws the board over the pad when another draw already swapped', async () => {
-      const { updateDashboard } = await import('../src/dashboard.js');
-      await setUp();
-      const pad = padId();
-      addChore();
-      sql.exec('UPDATE settings SET dashboard_msg_id = 42 WHERE chat_id = 1');
-      // The other draw's swap lands just before this draw's board edit returns.
-      const real = fetch.getMockImplementation();
-      fetch.mockImplementation(async (url, init) => {
-        const body = JSON.parse(init.body);
-        if (String(url).endsWith('/editMessageText') && body.message_id === pad) {
-          sql.prepare('UPDATE settings SET dashboard_msg_id = ?, quick_msg_id = 42 WHERE chat_id = 1').run(pad);
-        }
-        return real(url, init);
-      });
-      await updateDashboard(env, 1);
-      expect(ids()).toEqual({ board: pad, pad: 42 });
-      expect(textOf(42)).toContain('Quick log');
-      expect(textOf(pad)).toContain('Chores');
-    });
-
-    it('draws the board over the saved id when a failed swap lost to another draw', async () => {
-      const { updateDashboard } = await import('../src/dashboard.js');
-      await setUp();
-      const pad = padId();
-      addChore();
-      sql.exec('UPDATE settings SET dashboard_msg_id = 42 WHERE chat_id = 1');
-      const real = fetch.getMockImplementation();
-      let failed = false;
-      fetch.mockImplementation(async (url, init) => {
-        const body = JSON.parse(init.body);
-        if (!failed && String(url).endsWith('/editMessageText') && body.message_id === pad) {
-          failed = true;
-          calls.push({ url: String(url), body });
-          sql.prepare('UPDATE settings SET dashboard_msg_id = ?, quick_msg_id = 42 WHERE chat_id = 1').run(pad);
-          return new Response(JSON.stringify({ ok: false, description: 'Too Many Requests' }));
-        }
-        return real(url, init);
-      });
-      await updateDashboard(env, 1);
-      expect(ids()).toEqual({ board: pad, pad: 42 });
-      expect(textOf(42)).toContain('Quick log');
-      expect(textOf(pad)).toContain('Chores');
-    });
-
-    it('does not delete the board when a swap beat the removal of the last button', async () => {
-      const { drawPad } = await import('../src/quick.js');
-      await setUp();
-      const pad = padId();
-      addChore();
-      sql.exec('DELETE FROM quick_taps');
-      sql.exec('UPDATE settings SET dashboard_msg_id = 42 WHERE chat_id = 1');
-      const batch = env.DB.batch.bind(env.DB);
-      env.DB.batch = async (statements) => {
-        const out = await batch(statements);
-        sql.prepare('UPDATE settings SET dashboard_msg_id = ?, quick_msg_id = 42 WHERE chat_id = 1').run(pad);
-        return out;
-      };
-      await drawPad(env, 1);
-      expect(sentTo('deleteMessage')).toEqual([]);
-      expect(ids()).toEqual({ board: pad, pad: 42 });
-    });
-
-    it('redraws the pad when a swap raced its draw, so a tap is not lost', async () => {
-      const { drawPad } = await import('../src/quick.js');
-      await setUp();
-      const pad = padId();
-      addChore();
-      sql.exec('UPDATE settings SET dashboard_msg_id = 42 WHERE chat_id = 1');
-      const real = fetch.getMockImplementation();
-      let swapped = false;
-      fetch.mockImplementation(async (url, init) => {
-        const body = JSON.parse(init.body);
-        if (!swapped && String(url).endsWith('/editMessageText') && body.message_id === pad) {
-          swapped = true;
-          sql.prepare('UPDATE settings SET dashboard_msg_id = ?, quick_msg_id = 42 WHERE chat_id = 1').run(pad);
-        }
-        return real(url, init);
-      });
-      await drawPad(env, 1);
-      expect(textOf(pad)).toContain('Chores');
-      expect(textOf(42)).toContain('Quick log');
-    });
-
-    it('unpins a refused pad when a new pad took its place meanwhile', async () => {
-      const { drawPad } = await import('../src/quick.js');
-      await setUp();
-      const pad = padId();
-      sql.exec('DELETE FROM quick_taps');
-      const real = fetch.getMockImplementation();
-      fetch.mockImplementation(async (url, init) => {
-        const body = JSON.parse(init.body);
-        if (String(url).endsWith('/deleteMessage') && body.message_id === pad) {
-          sql.exec('UPDATE settings SET quick_msg_id = 777 WHERE chat_id = 1');
-          calls.push({ url: String(url), body });
-          return new Response(JSON.stringify({ ok: false, description: "Bad Request: message can't be deleted" }));
-        }
-        return real(url, init);
-      });
-      await drawPad(env, 1);
-      expect(padId()).toBe(777);
+      await float();
+      expect(padId()).not.toBe(pad);
+      expect(textOf(pad)).toContain('Moved to the bottom of the chat');
       expect(sentTo('unpinChatMessage').map((c) => c.body.message_id)).toEqual([pad]);
+    });
+
+    it('leaves the new pad alone when a tap moved it first', async () => {
+      await setUp();
+      const pad = padId();
+      fetch.mockImplementation(async (url, init) => {
+        const body = JSON.parse(init.body);
+        calls.push({ url: String(url), body });
+        if (String(url).endsWith('/sendMessage') && /Quick log/.test(body.text)) {
+          sql.exec('UPDATE settings SET quick_msg_id = 777 WHERE chat_id = 1');
+        }
+        return new Response(JSON.stringify({ ok: true, result: { message_id: nextId++ } }));
+      });
+      const { drawPad } = await import('../src/quick.js');
+      await drawPad(env, 1, { move: true });
+      expect(padId()).toBe(777);
+      // Its own copy goes; the pad it read is the winner's to retire.
+      expect(sentTo('deleteMessage').map((c) => c.body.message_id)).not.toContain(pad);
+    });
+
+    it('moves at the end of the cron tick that sent something below it', async () => {
+      const { runCron } = await import('../src/cron.js');
+      await setUp();
+      const pad = padId();
+      botSent(pad + 1);
+      await runCron(env);
+      expect(padId()).toBeGreaterThan(pad + 1);
     });
 
     it('unpins a refused board when a new board took its place meanwhile', async () => {
@@ -284,7 +216,7 @@ describe('the pad', () => {
         return real(url, init);
       });
       await updateDashboard(env, 1);
-      expect(ids().board).toBe(777);
+      expect(sql.prepare('SELECT dashboard_msg_id AS id FROM settings').get().id).toBe(777);
       expect(sentTo('unpinChatMessage').map((c) => c.body.message_id)).toEqual([42]);
     });
 
@@ -309,54 +241,16 @@ describe('the pad', () => {
       await drawPad(env, 1);
       expect(edits).toBe(2);
       expect(textOf(pad)).toContain('No buttons yet');
-      expect(padId()).toBe(pad);
-    });
-
-    it('forgets a pad deleted by hand instead of flipping the board on every draw', async () => {
-      const { updateDashboard } = await import('../src/dashboard.js');
-      await setUp();
-      const pad = padId();
-      addChore();
-      sql.exec('UPDATE settings SET dashboard_msg_id = 42 WHERE chat_id = 1');
-      fetch.mockImplementation(async (url, init) => {
-        const body = JSON.parse(init.body);
-        calls.push({ url: String(url), body });
-        if (String(url).endsWith('/editMessageText') && body.message_id === pad) {
-          return new Response(JSON.stringify({ ok: false, description: 'Bad Request: message to edit not found' }));
-        }
-        return new Response(JSON.stringify({ ok: true, result: { message_id: nextId++ } }));
-      });
-      await updateDashboard(env, 1);
-      expect(ids()).toEqual({ board: 42, pad: null });
-      expect(textOf(42)).toContain('Chores');
-    });
-
-    it('moves a blanked pad under the board too', async () => {
-      const { updateDashboard } = await import('../src/dashboard.js');
-      await setUp();
-      const pad = padId();
-      sql.exec('DELETE FROM quick_taps');
-      addChore();
-      sql.exec('UPDATE settings SET dashboard_msg_id = 42 WHERE chat_id = 1');
-      await updateDashboard(env, 1);
-      expect(ids()).toEqual({ board: pad, pad: 42 });
-      expect(textOf(42)).toContain('No buttons yet');
-    });
-
-    it('swaps straight away when a new pad lands after the board', async () => {
-      addChore();
-      sql.exec('UPDATE settings SET dashboard_msg_id = 42 WHERE chat_id = 1');
-      await command('/quick add vacuum');
-      const { board, pad } = ids();
-      expect(pad).toBe(42);
-      expect(board).toBeGreaterThan(pad);
     });
   });
 
-  it('is re-pinned by a bare /quick, and replaced only when it is gone', async () => {
+  it('is brought to the bottom by a bare /quick, and replaced only when it is gone', async () => {
     await setUp();
+    const first = padId();
     await command('/quick');
-    expect(sentTo('pinChatMessage').map((c) => c.body.message_id)).toEqual([padId()]);
+    expect(padId()).not.toBe(first);
+    expect(sentTo('deleteMessage').map((c) => c.body.message_id)).toContain(first);
+    expect(sentTo('sendMessage').at(-1).body.text).toBe('⚡ Quick log pad is at the bottom of the chat.');
     // A blip keeps the pad; a deleted pad is sent again.
     fetch.mockImplementationOnce(async (url, init) => {
       calls.push({ url: String(url), body: JSON.parse(init.body) });
@@ -380,8 +274,11 @@ describe('a tap', () => {
     await tap(`q:${buttons()[0].id}`);
     expect(quickLogs()).toMatchObject([{ reminder_text: 'vacuum', state: 'done', done_by: '@Dodgerblueee', done_at: NOW, scored: 1 }]);
     expect(toast()).toBe('🧹 Vacuum: logged, 1 ✅');
-    const receipt = sentTo('sendMessage').at(-1);
+    // The receipt, then the pad sent again under it.
+    const [receipt, pad] = sentTo('sendMessage').slice(-2);
     expect(receipt.body.text).toBe('😻 <s>🧹 Vacuum</s> — done by @Dodgerblueee at 12:00 PM.');
+    expect(pad.body.text).toMatch(/^⚡ <b>Quick log/);
+    expect(sentTo('deleteMessage').map((c) => c.body.message_id)).toEqual([500]);
     const undo = receipt.body.reply_markup.inline_keyboard[0][0];
     expect(undo).toEqual({ text: '↩️ Not done', callback_data: `qu:${quickLogs()[0].id}` });
 
@@ -478,7 +375,8 @@ describe('a tap', () => {
 });
 
 describe('the last week on the pad', () => {
-  const padText = () => sentTo('editMessageText').filter((c) => c.body.message_id === padId()).at(-1).body.text;
+  const padText = () => calls.filter((c) => /\/(sendMessage|editMessageText)$/.test(c.url)
+    && /^⚡ <b>Quick log/.test(c.body.text)).at(-1).body.text;
   const logLines = () => padText().split('<b>Last 7 days</b>\n')[1].split('\n');
 
   it('lists every tap of the week under the buttons, newest first, with who and when', async () => {
@@ -543,36 +441,18 @@ describe('the last week on the pad', () => {
 });
 
 describe('pins', () => {
-  it('keeps the chore board the top pin: the pad goes under it', async () => {
+  it('leaves the chore board the only pin', async () => {
     sql.exec('UPDATE settings SET dashboard_msg_id = 42 WHERE chat_id = 1');
     // A chore, so the board has something to show and stays.
     sql.prepare(`INSERT INTO reminders (id, chat_id, display_num, text, schedule_kind, schedule_detail,
       nag_intervals, next_fire_at, paused, created_at, scored) VALUES (8, 1, 1, 'slutbed', 'interval',
       '{"days":7,"h":19,"mi":0}', '[15,30,60]', ?, 0, ?, 1)`).run(NOW + 86400000, NOW - 86400000);
     await command('/quick add vacuum');
-    // Telegram tops the newest message, so the board now lives in the newer one.
-    const board = () => sql.prepare('SELECT dashboard_msg_id AS id FROM settings WHERE chat_id = 1').get().id;
-    expect(padId()).toBe(42);
-    expect(board()).toBeGreaterThan(padId());
-    calls.length = 0;
     await command('/quick');
-    expect(sentTo('pinChatMessage').map((c) => c.body.message_id)).toEqual([padId(), board()]);
-    expect(sentTo('sendMessage').at(-1).body.text).toBe('📌 Quick log pad pinned, under the chore board.');
-  });
-
-  it('says so when it cannot pin, rather than claiming it did', async () => {
-    fetch.mockImplementation(async (url, init) => {
-      const body = JSON.parse(init.body);
-      calls.push({ url: String(url), body });
-      if (String(url).endsWith('/pinChatMessage')) {
-        return new Response(JSON.stringify({ ok: false, description: 'Bad Request: not enough rights to manage pinned messages' }));
-      }
-      return new Response(JSON.stringify({ ok: true, result: { message_id: nextId++ } }));
-    });
-    await command('/quick add vacuum');
-    expect(sentTo('sendMessage').at(-1).body.text).toContain('Pin Messages admin right');
-    await command('/quick');
-    expect(sentTo('sendMessage').at(-1).body.text).toBe('The pad is there, but I could not pin it: give me the Pin Messages admin right, then send /quick.');
+    const board = sql.prepare('SELECT dashboard_msg_id AS id FROM settings WHERE chat_id = 1').get().id;
+    expect(board).toBe(42);
+    expect(padId()).toBeGreaterThan(board);
+    expect(sentTo('pinChatMessage')).toEqual([]);
   });
 
   it('leaves one pad when two draws race to create it', async () => {
@@ -593,7 +473,7 @@ describe('pins', () => {
     expect(sentTo('pinChatMessage')).toEqual([]);
   });
 
-  it('is spared, redrawn and re-pinned under the board by POST /admin?board', async () => {
+  it('is spared and unpinned, not re-pinned, by POST /admin?board', async () => {
     const worker = (await import('../src/index.js')).default;
     await setUp();
     const pad = padId();
@@ -621,7 +501,7 @@ describe('pins', () => {
     }), { ...env, ADMIN_SECRET: 's3cret' }, { waitUntil: () => {} });
     expect(await res.text()).toContain(`quick_msg_id=${pad}`);
     expect(sentTo('deleteMessage').map((c) => c.body.message_id)).toEqual([41]);
-    expect(sentTo('pinChatMessage').map((c) => c.body.message_id).slice(-2)).toEqual([pad, 900]);
+    expect(sentTo('pinChatMessage').map((c) => c.body.message_id)).toEqual([900]);
   });
 });
 

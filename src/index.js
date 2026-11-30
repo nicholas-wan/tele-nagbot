@@ -239,8 +239,8 @@ export default {
           const row = await env.DB.prepare('SELECT dashboard_msg_id, quick_msg_id FROM settings WHERE chat_id = ?')
             .bind(chatId).first();
           const current = row && row.dashboard_msg_id;
-          // The quick log pad is the bot's other pin: unpinned on the walk
-          // like the rest, never deleted, and re-pinned under the board.
+          // The quick log pad was once pinned too: unpinned on the walk like
+          // the rest, but never deleted.
           const pad = row && row.quick_msg_id;
           // Retire boards the bot pinned earlier and lost track of — a group
           // upgrade orphans them and they look identical to the live one.
@@ -261,7 +261,6 @@ export default {
               removed++;
             }
           }
-          if (pad) await tg(env, 'pinChatMessage', { chat_id: chatId, message_id: pad, disable_notification: true });
           if (current) {
             await tg(env, 'pinChatMessage', {
               chat_id: chatId, message_id: current, disable_notification: true,

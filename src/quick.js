@@ -1,13 +1,15 @@
-// The quick-log pad: a second pinned message of one-tap buttons for jobs that
-// are not scheduled chores ("🧹 Vacuum", "🧺 Laundry"). A tap logs a done
+// The quick-log pad: a message of one-tap buttons for jobs that are not
+// scheduled chores ("🧹 Vacuum", "🧺 Laundry"). A tap logs a done
 // firing with no chore behind it (reminder_id QUICK_TAP_ID), credited to
 // whoever tapped, worth one ✅ on the leaderboard and never a bonus
-// (bonus.js). /quick pins the pad, /quick add and /quick remove change it.
+// (bonus.js). It is kept as the last message in the chat, where a thumb can
+// reach it (30 Nov 2026; it was a pin, which stayed above every newer chore).
+// /quick brings it down now, /quick add and /quick remove change it.
 
-import { sendMessage, editMessage, deleteMessage, pinMessage, unpinMessage, removePinned, answerCallback,
+import { sendMessage, editMessage, deleteMessage, unpinMessage, removePinned, answerCallback,
          sendPrivate, editRef, messageIsGone, esc, okButton, RECEIPT_TTL_MS } from './tg.js';
 import { senderName, QUICK_TAP_ID, getTz } from './household.js';
-import { choreEmoji, updateDashboard } from './dashboard.js';
+import { choreEmoji } from './dashboard.js';
 import { fmtClock, fmtLocal } from './time.js';
 import { UNDO_WINDOW_MS } from './chores.js';
 
@@ -49,7 +51,7 @@ const EMPTY_PAD_HTML = '⚡ <b>Quick log</b>\nNo buttons yet. Add one with /quic
 
 // The pad lists every tap of the last week under its buttons, newest first:
 // the receipts are swept after two hours, and this is where the household
-// looks back at who did what and when. Capped so the pin stays readable.
+// looks back at who did what and when. Capped so the pad stays readable.
 export const LOG_DAYS = 7;
 export const LOG_LINES = 20;
 
@@ -69,31 +71,20 @@ function padButtons(rows) {
   return { inline_keyboard: keyboard };
 }
 
-// Pin the pad and make sure the board is still pinned. Which is on top depends
-// on send date, not this order: drawDashboard keeps the board in the newer one.
-async function pinUnderBoard(env, chatId, padId, boardId) {
-  const pinned = await pinMessage(env, chatId, padId);
-  if (!pinned.ok) {
-    console.log(`quick pad pin FAILED for chat ${chatId}: ${pinned.description || 'unknown'} ` +
-      '— bot needs the Pin Messages admin right');
-    return false;
-  }
-  if (boardId) await pinMessage(env, chatId, boardId);
-  return true;
-}
+const MOVED_HTML = '⚡ <b>Quick log</b>\nMoved to the bottom of the chat.';
 
-// Draw the pad in place, or send and pin a new one when it is missing; `repin`
-// pins the one that is there (/quick). An empty pad is unpinned and removed.
+// Draw the pad in place, or send a new one when it is missing. `move` sends it
+// again as the newest message and retires the old one, so the buttons sit at
+// the bottom of the chat (floatPads, /quick, a tap). An empty pad is removed.
 // Mirrors drawDashboard: only a pad Telegram says is gone is replaced, so a
-// blip never pins a second one. Kept off the sweep (keep: true); the other
-// message ?board's repair spares. Returns { ok, pinned, empty }. `into` draws
-// the pad over another message instead, for the board swap, and does nothing else.
-export async function drawPad(env, chatId, { repin = false, into = null } = {}) {
+// blip never leaves a second one. Kept off the sweep (keep: true).
+// Returns { ok, empty }.
+export async function drawPad(env, chatId, { move = false } = {}) {
   const since = Date.now() - LOG_DAYS * 86400000;
   const logWhere = `FROM firings WHERE chat_id = ? AND reminder_id = ? AND state = 'done' AND done_at > ?`;
   const [taps, settings, logs, count] = await env.DB.batch([
     env.DB.prepare('SELECT id, text FROM quick_taps WHERE chat_id = ? ORDER BY id').bind(chatId),
-    env.DB.prepare('SELECT quick_msg_id, dashboard_msg_id, tz FROM settings WHERE chat_id = ?').bind(chatId),
+    env.DB.prepare('SELECT quick_msg_id, tz FROM settings WHERE chat_id = ?').bind(chatId),
     env.DB.prepare(`SELECT reminder_text, done_by, done_at ${logWhere} ORDER BY done_at DESC, id DESC LIMIT ?`)
       .bind(chatId, QUICK_TAP_ID, since, LOG_LINES),
     env.DB.prepare(`SELECT COUNT(*) AS n ${logWhere}`).bind(chatId, QUICK_TAP_ID, since),
@@ -101,21 +92,17 @@ export async function drawPad(env, chatId, { repin = false, into = null } = {}) 
   const rows = taps.results || [];
   const row = settings.results[0] || {};
   const html = padHtml(logs.results || [], (count.results[0] || {}).n || 0, row.tz || 'Asia/Singapore');
-  if (into && !rows.length) {
-    // A blanked pad trades places too, or "No buttons yet" stays the top pin.
-    const blank = await editMessage(env, chatId, into, EMPTY_PAD_HTML, { inline_keyboard: [] });
-    return { ok: blank.ok || String(blank.description || '').includes('not modified') };
-  }
-  const msgId = into || row.quick_msg_id || null;
+  const msgId = row.quick_msg_id || null;
   if (!rows.length) {
     if (msgId) {
       // Claimed before the delete, and only if it is still the pad and still
-      // empty: a swap since this draw's read has made this id the board.
+      // empty: a button added since this draw's read keeps it.
       const claim = await env.DB.prepare(
         `UPDATE settings SET quick_msg_id = NULL WHERE chat_id = ? AND quick_msg_id = ?
            AND NOT EXISTS (SELECT 1 FROM quick_taps WHERE chat_id = ?)`
       ).bind(chatId, msgId, chatId).run();
       if (claim.meta.changes && !await removePinned(env, chatId, msgId, EMPTY_PAD_HTML)) {
+        // Blanked and kept, to be drawn over when a button comes back.
         const back = await env.DB.prepare('UPDATE settings SET quick_msg_id = ? WHERE chat_id = ? AND quick_msg_id IS NULL')
           .bind(msgId, chatId).run();
         // A new pad took the slot meanwhile, so nothing tracks this one now.
@@ -124,24 +111,9 @@ export async function drawPad(env, chatId, { repin = false, into = null } = {}) 
     }
     return { ok: true, empty: true };
   }
-  if (msgId) {
+  if (msgId && !move) {
     const res = await editMessage(env, chatId, msgId, html, padButtons(rows));
-    const drawn = res.ok || String(res.description || '').includes('not modified');
-    if (into) return { ok: drawn };
-    if (drawn) {
-      // A pad newer than the board is due to trade places. If that happened
-      // since this draw's read, the edit above landed on the board: redraw it.
-      if (row.dashboard_msg_id && msgId > row.dashboard_msg_id) {
-        const now = await env.DB.prepare('SELECT dashboard_msg_id FROM settings WHERE chat_id = ?')
-          .bind(chatId).first();
-        if (now && now.dashboard_msg_id === msgId) {
-          await updateDashboard(env, chatId);
-          // The swap drew the pad from its own read, perhaps before this tap.
-          return drawPad(env, chatId, { repin });
-        }
-      }
-      return { ok: true, pinned: repin ? await pinUnderBoard(env, chatId, msgId, row.dashboard_msg_id) : true };
-    }
+    if (res.ok || String(res.description || '').includes('not modified')) return { ok: true };
     if (!messageIsGone(res.description)) {
       console.log(`quick pad edit failed for chat ${chatId}: ${res.description || 'unknown'} — keeping it`);
       return { ok: false };
@@ -153,44 +125,74 @@ export async function drawPad(env, chatId, { repin = false, into = null } = {}) 
     return { ok: false };
   }
   const newId = sent.result.message_id;
-  // Claimed only over the pad this draw read: two draws that both found none
-  // (two /quick adds at once) would otherwise both pin one, and the loser
-  // would stay pinned, unswept and never redrawn.
+  // Claimed only over the pad this draw read: two draws that both moved or
+  // replaced it (a tap and the cron at once) would otherwise leave two pads.
   const claim = await env.DB.prepare(
     `INSERT INTO settings (chat_id, quick_msg_id) VALUES (?, ?)
      ON CONFLICT(chat_id) DO UPDATE SET quick_msg_id = excluded.quick_msg_id WHERE settings.quick_msg_id IS ?`
   ).bind(chatId, newId, msgId).run();
   if (!claim.meta.changes) {
     await deleteMessage(env, chatId, newId);
-    return { ok: true, pinned: true };
+    return { ok: true };
   }
-  const pinned = await pinUnderBoard(env, chatId, newId, row.dashboard_msg_id);
-  // A new pad is the newest message, so the board's draw trades places with it.
-  if (row.dashboard_msg_id) await updateDashboard(env, chatId);
-  return { ok: true, pinned };
+  if (msgId) await retirePad(env, chatId, msgId, MOVED_HTML);
+  return { ok: true };
+}
+
+// An old pad goes. One Telegram will not delete is blanked instead, and taken
+// off the pin bar, where pads used to live.
+async function retirePad(env, chatId, msgId, blankHtml) {
+  if (!await removePinned(env, chatId, msgId, blankHtml)) await unpinMessage(env, chatId, msgId);
+}
+
+// Chats whose pad is no longer the last message: a bot message still in the
+// chat (sent_messages holds only those not yet swept) or a person's message
+// from the webhook inbox is newer. Ephemeral ids are not chat message ids.
+// One statement, for the cron's batch.
+export function padsToMoveStatement(env, now) {
+  return env.DB.prepare(
+    `SELECT s.chat_id FROM settings s WHERE s.quick_msg_id IS NOT NULL AND (
+       EXISTS (SELECT 1 FROM sent_messages m WHERE m.chat_id = s.chat_id AND m.is_ephemeral = 0
+         AND m.message_id > s.quick_msg_id)
+       OR EXISTS (SELECT 1 FROM webhook_updates w WHERE w.state IN ('pending', 'processing', 'done')
+         AND w.received_at > ? AND json_extract(w.payload, '$.message.chat.id') = s.chat_id
+         AND json_extract(w.payload, '$.message.message_id') > s.quick_msg_id))`
+  ).bind(now - PAD_LOOKBACK_MS);
+}
+
+// Long enough that a tick or two lost to an outage still sees the message.
+const PAD_LOOKBACK_MS = 15 * 60000;
+
+// Brings each pad that something has got below back to the bottom.
+export async function floatPads(env, now, chats = null) {
+  chats ??= ((await padsToMoveStatement(env, now).all()).results || []).map((r) => r.chat_id);
+  for (const chatId of chats) {
+    try {
+      await drawPad(env, chatId, { move: true });
+    } catch (e) {
+      console.log(`quick pad move failed for chat ${chatId}: ${e.stack || e}`);
+    }
+  }
 }
 
 const USAGE = '⚡ <b>Quick log</b>\n' +
-  '<code>/quick</code> — pin the pad (again)\n' +
+  '<code>/quick</code> — bring the pad to the bottom\n' +
   '<code>/quick add vacuum</code> — add a button\n' +
   '<code>/quick remove vacuum</code> — take one off\n' +
   'A tap logs 1 ✅ for whoever taps.';
 
-const NO_PIN = 'I could not pin it: give me the Pin Messages admin right, then send /quick.';
-
 // What a draw left to say after a change, if anything went wrong.
-const drawNote = (res) => (!res.ok ? '\nThe pad did not update just now; send /quick to fix it.'
-  : res.pinned === false ? `\n${NO_PIN}` : '');
+const drawNote = (res) => (!res.ok ? '\nThe pad did not update just now; send /quick to fix it.' : '');
 
 // /quick, /quick add <job>, /quick remove <job>.
 export async function cmdQuick(env, ctx, args) {
   const chatId = ctx.chatId;
   const typed = String(args || '').trim();
   if (!typed) {
-    const res = await drawPad(env, chatId, { repin: true });
+    const res = await drawPad(env, chatId, { move: true });
     if (res.empty) return sendPrivate(env, ctx, `The pad has no buttons yet.\n\n${USAGE}`);
     if (!res.ok) return sendPrivate(env, ctx, 'Could not draw the pad just now. Try again in a minute.');
-    return sendPrivate(env, ctx, res.pinned ? '📌 Quick log pad pinned, under the chore board.' : `The pad is there, but ${NO_PIN}`);
+    return sendPrivate(env, ctx, '⚡ Quick log pad is at the bottom of the chat.');
   }
   const m = typed.match(/^(add|remove|rm|del|delete)\s+(.+)$/i);
   if (!m) return sendPrivate(env, ctx, USAGE);
@@ -261,12 +263,10 @@ export async function handleQuickCallback(env, cb, ctx, ref) {
     }
     const label = quickLabel(log.reminder_text);
     await answerCallback(env, cb.id, `${label}: logged, 1 ✅`);
-    // The receipt, and the pad redrawn with this tap at the top of its week.
-    await Promise.all([
-      sendMessage(env, chatId, `😻 <s>${esc(label)}</s> — done by ${esc(by)} at ${fmtClock(now, tz)}.`,
-        receiptButtons(log.id), { silent: true, ttl: RECEIPT_TTL_MS }),
-      drawPad(env, chatId),
-    ]);
+    // The receipt, then the pad under it with this tap at the top of its week.
+    await sendMessage(env, chatId, `😻 <s>${esc(label)}</s> — done by ${esc(by)} at ${fmtClock(now, tz)}.`,
+      receiptButtons(log.id), { silent: true, ttl: RECEIPT_TTL_MS });
+    await drawPad(env, chatId, { move: true });
     return;
   }
   const undo = data.match(/^qu:(\d+)$/);

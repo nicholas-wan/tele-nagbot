@@ -70,11 +70,11 @@ All `POST`, with `Authorization: Bearer <ADMIN_SECRET>`.
 | `/setup` | Registers the webhook and command menu |
 | `/admin?info` | Webhook and registered commands, read back from Telegram |
 | `/admin?diag[=<chat>][&user=<id>]` | Membership, admin rights, whether the chat id changed |
-| `/admin?board` | Rebuilds and re-pins the board, and the quick log pad under it |
+| `/admin?board` | Rebuilds and re-pins the board, and redraws the quick log pad |
 | `/admin?stickers&chat=<id>` | Lists sticker tags |
 | `/admin?stickerimg=N&chat=<id>` | Fetches one sticker image |
 
-- `?board` redraws the quick log pad too (sending it again if it was deleted), spares it on the walk and re-pins it under the board. It walks the pin stack because `getChat` only reports the topmost pin, and stops at the first pinned message a human *authored* (`pinned_message.from` is the author, not whoever pinned it — a bot message a human pinned is treated as the bot's). Telegram can serve a cached `getChat` right after an unpin, so a duplicate may survive a run — re-run it, or unpin by hand. `unpinAllChatMessages` is the guaranteed fix but destroys every pin in the group.
+- `?board` redraws the quick log pad too (sending it again if it was deleted), and spares it on the walk (unpinned, not deleted, never re-pinned: the pad is not a pin since 30 Nov 2026). It walks the pin stack because `getChat` only reports the topmost pin, and stops at the first pinned message a human *authored* (`pinned_message.from` is the author, not whoever pinned it — a bot message a human pinned is treated as the bot's). Telegram can serve a cached `getChat` right after an unpin, so a duplicate may survive a run — re-run it, or unpin by hand. `unpinAllChatMessages` is the guaranteed fix but destroys every pin in the group.
 
 ## Migrations
 

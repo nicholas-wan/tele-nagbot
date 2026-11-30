@@ -352,84 +352,26 @@ export async function updateDashboard(env, chatId) {
   await drawDashboard(env, chatId);
 }
 
-// Telegram shows the most recently SENT pin on top, however recently the others
-// were pinned, so a pad posted after the board sat above it for good. The two
-// messages trade jobs instead. The saved ids move only once both are drawn; a
-// failure on the way leaves them as they were, and the next draw tries again.
-// True when the board now lives in the newer message, already drawn.
-async function moveBoardAbovePad(env, chatId, boardId, padId, html) {
-  // Loaded here because quick.js imports this module.
-  const { drawPad } = await import('./quick.js');
-  const pad = await drawPad(env, chatId, { into: boardId });
-  if (!pad.ok) return false;
-  const board = await editMessage(env, chatId, padId, html, dashboardButtons(env, chatId));
-  if (!board.ok && !String(board.description || '').includes('not modified')) {
-    // The caller's ordinary draw puts the board back over the pad just drawn.
-    // A pad deleted by hand is forgotten, or every draw would repeat this. Any
-    // other failure may still have landed, so the pad is drawn back over it.
-    if (messageIsGone(board.description)) {
-      await env.DB.prepare('UPDATE settings SET quick_msg_id = NULL WHERE chat_id = ? AND quick_msg_id = ?')
-        .bind(chatId, padId).run();
-    } else {
-      await drawPad(env, chatId);
-    }
-    return false;
-  }
-  let swapped = false;
-  try {
-    const res = await env.DB.prepare(
-      `UPDATE settings SET dashboard_msg_id = ?, quick_msg_id = ?
-       WHERE chat_id = ? AND dashboard_msg_id = ? AND quick_msg_id = ?`
-    ).bind(padId, boardId, chatId, boardId, padId).run();
-    swapped = Boolean(res.meta.changes);
-  } catch (e) {
-    console.log(`board and pad swap failed for chat ${chatId}: ${e}`);
-  }
-  // No change saved: a concurrent draw got there first, or the answer was lost
-  // after the write landed. Drawing on with the old id would overwrite the pad.
-  let current = padId;
-  if (!swapped) {
-    const row = await env.DB.prepare('SELECT dashboard_msg_id FROM settings WHERE chat_id = ?')
-      .bind(chatId).first();
-    current = row ? row.dashboard_msg_id : null;
-  }
-  if (current === padId) {
-    // Either message may have lost its pin, and nothing else would restore it.
-    await pinMessage(env, chatId, boardId);
-    await pinMessage(env, chatId, padId);
-    return true;
-  }
-  await drawPad(env, chatId);
-  // A board replaced meanwhile is already drawn; the old id must not be edited.
-  return current !== boardId;
-}
-
-// The board should be the top pin, the pad one tap under it. The saved ids
-// can say so while Telegram shows otherwise (a swap that failed half way, a
-// pin lost on the way), and nothing else would notice, so this asks Telegram.
-// A pad on top is put back under the board; a newer pin a person made, or one
-// the bot lost track of, is left alone (POST /admin?board retires those).
+// The board should be the top pin. The saved id can say so while Telegram
+// shows otherwise (a pin lost on the way), and nothing else would notice, so
+// this asks Telegram. The quick log pad was once pinned under the board; one
+// still pinned is taken off. A newer pin a person made, or one the bot lost
+// track of, is left alone (POST /admin?board retires those).
 // Returns 'ok', 'fixed', 'other' or 'unknown'.
 export async function checkBoardOnTop(env, chatId) {
   const row = await env.DB.prepare('SELECT dashboard_msg_id, quick_msg_id FROM settings WHERE chat_id = ?')
     .bind(chatId).first();
   const board = row && row.dashboard_msg_id;
   const pad = row && row.quick_msg_id;
-  if (!board || !pad) return 'ok';
+  if (!board) return 'ok';
   const chat = await tg(env, 'getChat', { chat_id: chatId });
   if (!chat.ok) return 'unknown';
   const top = chat.result.pinned_message ? chat.result.pinned_message.message_id : null;
   if (top === board) return 'ok';
   if (top && top !== pad) return 'other';
-  console.log(`board is not the top pin in chat ${chatId}: top=${top || 'none'}, board=${board}, pad=${pad} — repairing`);
-  if (pad > board) {
-    // The pad is the newer message: the board's draw trades places and re-pins both.
-    await drawDashboard(env, chatId);
-  } else {
-    // The board is newer but lost its pin (or both did): pinning brings it back on top.
-    if (!top) await pinMessage(env, chatId, pad);
-    await pinMessage(env, chatId, board);
-  }
+  console.log(`board is not the top pin in chat ${chatId}: top=${top || 'none'}, board=${board} — repairing`);
+  if (top) await unpinMessage(env, chatId, top);
+  await pinMessage(env, chatId, board);
   return 'fixed';
 }
 
@@ -444,8 +386,7 @@ async function drawDashboard(env, chatId) {
     if (!html) {
       if (msgId) {
         // Claimed before the delete, and only if it is still the board and the
-        // list is still empty: a chore added and swapped in since this draw's
-        // read has made this id the pad, which must not be deleted.
+        // list is still empty: a chore added since this draw's read keeps it.
         const claim = await env.DB.prepare(
           `UPDATE settings SET dashboard_msg_id = NULL WHERE chat_id = ? AND dashboard_msg_id = ?
              AND NOT EXISTS (SELECT 1 FROM reminders WHERE chat_id = ?)`
@@ -465,17 +406,7 @@ async function drawDashboard(env, chatId) {
       html = html.slice(0, html.lastIndexOf('\n', 3980)) + '\n… more — /list';
     }
 
-    let boardId = msgId;
-    if (msgId && row.quick_msg_id > msgId) {
-      if (await moveBoardAbovePad(env, chatId, msgId, row.quick_msg_id, html)) return;
-      // Another draw may have swapped while this one failed, making the id read
-      // above the pad. Only the saved id is safe to draw the board over.
-      const now = await env.DB.prepare('SELECT dashboard_msg_id FROM settings WHERE chat_id = ?')
-        .bind(chatId).first();
-      boardId = now && now.dashboard_msg_id;
-      if (!boardId) return;
-    }
-
+    const boardId = msgId;
     if (boardId) {
       const res = await editMessage(env, chatId, boardId, html, dashboardButtons(env, chatId));
       if (res.ok || String(res.description || '').includes('not modified')) return;
@@ -490,7 +421,7 @@ async function drawDashboard(env, chatId) {
       }
       // Message was deleted by hand — fall through and recreate it.
     }
-    // keep: the daily sweep spares the pinned dashboard (and the quick log pad).
+    // keep: the daily sweep spares the pinned dashboard.
     const sent = await sendMessage(env, chatId, html, dashboardButtons(env, chatId), { silent: true, keep: true });
     if (sent.ok) {
       // A board that exists but isn't pinned is worse than a missing one: it

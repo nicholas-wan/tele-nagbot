@@ -1,5 +1,6 @@
 // The hourly top-pin check (29 Nov 2026): the quick log pad was seen above the
-// board. It asks Telegram which pin is on top and puts the board back.
+// board. It asks Telegram which pin is on top and puts the board back. Since
+// 30 Nov 2026 the pad is not a pin at all; one still pinned is taken off.
 import { DatabaseSync } from 'node:sqlite';
 import { readFileSync } from 'node:fs';
 import { beforeEach, afterEach, describe, it, expect, vi } from 'vitest';
@@ -43,27 +44,18 @@ describe('the top pin check', () => {
     expect(calls.map((c) => c.url.split('/').at(-1))).toEqual(['getChat']);
   });
 
-  it('re-pins a newer board the pad has got above', async () => {
+  it('unpins an old pinned pad found above the board, and re-pins the board', async () => {
     top = 471;
     expect(await checkBoardOnTop(env, 1)).toBe('fixed');
+    expect(sentTo('unpinChatMessage').map((c) => c.body.message_id)).toEqual([471]);
     expect(pins()).toEqual([738]);
     expect(ids()).toEqual({ board: 738, pad: 471 });
   });
 
-  it('trades places when the pad is the newer message', async () => {
-    sql.exec('UPDATE settings SET dashboard_msg_id = 471, quick_msg_id = 738');
-    top = 738;
-    expect(await checkBoardOnTop(env, 1)).toBe('fixed');
-    expect(ids()).toEqual({ board: 738, pad: 471 });
-    const last = (id) => sentTo('editMessageText').filter((c) => c.body.message_id === id).at(-1).body.text;
-    expect(last(738)).toContain('Chores');
-    expect(last(471)).toContain('Quick log');
-  });
-
-  it('pins both, pad first, when nothing is pinned', async () => {
+  it('pins the board when nothing is pinned', async () => {
     top = null;
     expect(await checkBoardOnTop(env, 1)).toBe('fixed');
-    expect(pins()).toEqual([471, 738]);
+    expect(pins()).toEqual([738]);
   });
 
   it('leaves a newer pin someone else made alone', async () => {
@@ -72,8 +64,8 @@ describe('the top pin check', () => {
     expect(pins()).toEqual([]);
   });
 
-  it('skips a chat without both a board and a pad', async () => {
-    sql.exec('UPDATE settings SET quick_msg_id = NULL');
+  it('skips a chat without a board', async () => {
+    sql.exec('UPDATE settings SET dashboard_msg_id = NULL');
     expect(await checkBoardOnTop(env, 1)).toBe('ok');
     expect(calls).toHaveLength(0);
   });

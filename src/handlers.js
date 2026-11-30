@@ -148,7 +148,7 @@ export async function handleUpdate(env, update, { memberRecorded = false } = {})
   const msg = update.message;
   if (!msg) return;
   // "Nag-Bot pinned this message": Telegram posts a notice for each of the
-  // bot's own pins (the board, the quick log pad) and the bot never sent it,
+  // bot's own pins (the board) and the bot never sent it,
   // so nothing recorded it and it stayed forever. It is deleted the moment
   // its update arrives; only if Telegram refuses does it fall back to the
   // daily sweep. A person's pin, and its notice, are theirs to keep.
@@ -265,7 +265,7 @@ function helpText(section = 'home', nicks = [], board = '🐾 Chores') {
     '/poke — re-send everything outstanding\n' +
     '/pause all 14 · /resume all — vacation mode\n' +
     '/stats — leaderboard with This week / Last week / 6 months tabs\n' +
-    '/quick — pin the quick log pad · <code>/quick add vacuum</code> · <code>/quick remove vacuum</code>\n' +
+    '/quick — bring the quick log pad to the bottom · <code>/quick add vacuum</code> · <code>/quick remove vacuum</code>\n' +
     '/invite dentist tomorrow 3pm at Mount E — get a calendar file to add\n\n' +
     'Reply to a nag with <code>done</code>, <code>done together</code>, ' +
     `<code>done with ${nicks.length ? esc(nicks[0]) : 'jane'}</code>, <code>snooze 2h</code> or <code>snooze till 9pm</code> — or react 👍.`;
