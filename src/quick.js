@@ -2,9 +2,10 @@
 // scheduled chores ("🧹 Vacuum", "🧺 Laundry"). A tap logs a done
 // firing with no chore behind it (reminder_id QUICK_TAP_ID), credited to
 // whoever tapped, worth one ✅ on the leaderboard and never a bonus
-// (bonus.js). It is kept as the last message in the chat, where a thumb can
-// reach it (30 Nov 2026; it was a pin, which stayed above every newer chore).
-// /quick brings it down now, /quick add and /quick remove change it.
+// (bonus.js). It is an ordinary message under the pinned board, edited in
+// place: nags and receipts carry on below it (1 Dec 2026; from 30 Nov it was
+// sent again under every new message, and before that it was a pin).
+// /quick sends it again at the bottom, /quick add and /quick remove change it.
 
 import { sendMessage, editMessage, deleteMessage, unpinMessage, removePinned, answerCallback,
          sendPrivate, editRef, messageIsGone, esc, okButton, RECEIPT_TTL_MS } from './tg.js';
@@ -74,8 +75,8 @@ function padButtons(rows) {
 const MOVED_HTML = '⚡ <b>Quick log</b>\nMoved to the bottom of the chat.';
 
 // Draw the pad in place, or send a new one when it is missing. `move` sends it
-// again as the newest message and retires the old one, so the buttons sit at
-// the bottom of the chat (floatPads, /quick, a tap). An empty pad is removed.
+// again as the newest message and retires the old one (a bare /quick only).
+// An empty pad is removed.
 // Mirrors drawDashboard: only a pad Telegram says is gone is replaced, so a
 // blip never leaves a second one. Kept off the sweep (keep: true).
 // Returns { ok, empty }.
@@ -126,7 +127,7 @@ export async function drawPad(env, chatId, { move = false } = {}) {
   }
   const newId = sent.result.message_id;
   // Claimed only over the pad this draw read: two draws that both moved or
-  // replaced it (a tap and the cron at once) would otherwise leave two pads.
+  // replaced it (a /quick and a redraw at once) would otherwise leave two pads.
   const claim = await env.DB.prepare(
     `INSERT INTO settings (chat_id, quick_msg_id) VALUES (?, ?)
      ON CONFLICT(chat_id) DO UPDATE SET quick_msg_id = excluded.quick_msg_id WHERE settings.quick_msg_id IS ?`
@@ -143,36 +144,6 @@ export async function drawPad(env, chatId, { move = false } = {}) {
 // off the pin bar, where pads used to live.
 async function retirePad(env, chatId, msgId, blankHtml) {
   if (!await removePinned(env, chatId, msgId, blankHtml)) await unpinMessage(env, chatId, msgId);
-}
-
-// Chats whose pad is no longer the last message: a bot message still in the
-// chat (sent_messages holds only those not yet swept) or a person's message
-// from the webhook inbox is newer. Ephemeral ids are not chat message ids.
-// One statement, for the cron's batch.
-export function padsToMoveStatement(env, now) {
-  return env.DB.prepare(
-    `SELECT s.chat_id FROM settings s WHERE s.quick_msg_id IS NOT NULL AND (
-       EXISTS (SELECT 1 FROM sent_messages m WHERE m.chat_id = s.chat_id AND m.is_ephemeral = 0
-         AND m.message_id > s.quick_msg_id)
-       OR EXISTS (SELECT 1 FROM webhook_updates w WHERE w.state IN ('pending', 'processing', 'done')
-         AND w.received_at > ? AND json_extract(w.payload, '$.message.chat.id') = s.chat_id
-         AND json_extract(w.payload, '$.message.message_id') > s.quick_msg_id))`
-  ).bind(now - PAD_LOOKBACK_MS);
-}
-
-// Long enough that a tick or two lost to an outage still sees the message.
-const PAD_LOOKBACK_MS = 15 * 60000;
-
-// Brings each pad that something has got below back to the bottom.
-export async function floatPads(env, now, chats = null) {
-  chats ??= ((await padsToMoveStatement(env, now).all()).results || []).map((r) => r.chat_id);
-  for (const chatId of chats) {
-    try {
-      await drawPad(env, chatId, { move: true });
-    } catch (e) {
-      console.log(`quick pad move failed for chat ${chatId}: ${e.stack || e}`);
-    }
-  }
 }
 
 const USAGE = '⚡ <b>Quick log</b>\n' +
@@ -263,10 +234,11 @@ export async function handleQuickCallback(env, cb, ctx, ref) {
     }
     const label = quickLabel(log.reminder_text);
     await answerCallback(env, cb.id, `${label}: logged, 1 ✅`);
-    // The receipt, then the pad under it with this tap at the top of its week.
+    // The receipt goes below; the pad stays where it is, with this tap at the
+    // top of its week.
     await sendMessage(env, chatId, `😻 <s>${esc(label)}</s> — done by ${esc(by)} at ${fmtClock(now, tz)}.`,
       receiptButtons(log.id), { silent: true, ttl: RECEIPT_TTL_MS });
-    await drawPad(env, chatId, { move: true });
+    await drawPad(env, chatId);
     return;
   }
   const undo = data.match(/^qu:(\d+)$/);

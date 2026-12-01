@@ -44,8 +44,8 @@ Done. Our two cats, Latte and Mocha, do the nagging.
 - **Private by default.** Replies, wizards and assigned nags are ephemeral
   messages only the recipient sees; the group sees only what it shares.
 - **Quick log pad.** One-tap buttons for jobs that aren't scheduled
-  (🧹 Vacuum, 🧺 Laundry), kept as the last message in the chat: a tap gives
-  whoever tapped 1 ✅.
+  (🧹 Vacuum, 🧺 Laundry), one message under the pinned board that is edited
+  in place while nags carry on below it: a tap gives whoever tapped 1 ✅.
   `/quick add` and `/quick remove` change it.
 - **Mini App.** A Telegram Mini App for the chore list, each chore's settings
   and the stats, opened from the board.

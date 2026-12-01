@@ -6,7 +6,7 @@ import { getTz, isScored, primeTz } from './household.js';
 import { nagButtons, nagHtml, overdueHtml, nagChat, sendNag, deleteNag, deleteNagRef, isOverdue,
          OVERDUE_NAG_MIN } from './nag.js';
 import { updateDashboard, deferBoards, flushBoards, checkBoardOnTop } from './dashboard.js';
-import { drawPad, floatPads, padsToMoveStatement } from './quick.js';
+import { drawPad } from './quick.js';
 import { choreStats, winnerStreak, tallyText } from './stats.js';
 import { bonusLine } from './bonus.js';
 import { wakeChat, UNDO_WINDOW_MS } from './chores.js';
@@ -27,7 +27,7 @@ async function dueThisTick(env, now) {
   // The sticker tags too, when this isolate's copy is stale: a fire's sticker
   // and the cat its nag line names are then picked without a read.
   const tags = tagReads(env);
-  const [wake, fire, renag, drafts, sweep, paused, chats, pads, pending, interrupted, ...tagged] = await env.DB.batch([
+  const [wake, fire, renag, drafts, sweep, paused, chats, pending, interrupted, ...tagged] = await env.DB.batch([
     exists('SELECT 1 FROM settings WHERE paused_until IS NOT NULL AND paused_until <= ?', now),
     exists('SELECT 1 FROM reminders WHERE paused = 0 AND next_fire_at IS NOT NULL AND next_fire_at <= ?', now),
     exists(`SELECT 1 FROM firings WHERE state = 'nagging' AND (next_nag_at IS NULL OR next_nag_at <= ?)`, now),
@@ -39,7 +39,6 @@ async function dueThisTick(env, now) {
         AND f.last_message_ephemeral = s.is_ephemeral)`, now),
     env.DB.prepare('SELECT chat_id FROM settings WHERE paused_until > ?').bind(now),
     env.DB.prepare('SELECT chat_id, tz, sticker_set FROM settings'),
-    padsToMoveStatement(env, now),
     ...recoveryStatements(env, now),
     ...tags.statements,
   ]);
@@ -59,7 +58,6 @@ async function dueThisTick(env, now) {
     // Disjoint from the chats the wake step ends: those are paused_until <= now.
     paused: new Set((paused.results || []).map((r) => r.chat_id)),
     chats: [...known],
-    pads: (pads.results || []).map((r) => r.chat_id),
     inbox: [pending, interrupted],
   };
 }
@@ -76,7 +74,7 @@ export async function runCron(env) {
   } catch (e) {
     // Without the answer, every step looks for itself, as it always could.
     console.log(`cron due check failed: ${e.stack || e}`);
-    due = { wake: true, fire: true, renag: true, drafts: true, sweep: true, pads: null, inbox: null };
+    due = { wake: true, fire: true, renag: true, drafts: true, sweep: true, inbox: null };
   }
   // Each step isolated: one failing must not starve the ones after it. The
   // wake goes first because paused_until is all that keeps the fire step off
@@ -112,16 +110,6 @@ export async function runCron(env) {
   const started = Date.now();
   await flushBoards(tick);
   took.push(`late boards ${Date.now() - started}ms`);
-  // Last, so the quick log pad goes under whatever this tick sent. Asked
-  // again only when this tick sent nags; otherwise the start's answer stands.
-  const padsStarted = Date.now();
-  try {
-    const sent = due.fire || due.renag;
-    if (sent || due.pads === null || due.pads.length) await floatPads(env, now, sent ? null : due.pads);
-  } catch (e) {
-    console.log(`cron step pads failed: ${e.stack || e}`);
-  }
-  took.push(`pads ${Date.now() - padsStarted}ms`);
   // On the hour, after every board this tick drew: is the board still the top pin?
   if (now % 3600000 < 60000) {
     const pinsStarted = Date.now();

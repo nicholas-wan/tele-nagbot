@@ -1,6 +1,6 @@
 // The quick-log pad (15 Nov 2026): a message of one-tap buttons for jobs that
-// are not scheduled chores, kept at the bottom of the chat since 30 Nov 2026
-// (it was a pin). Real SQLite behind the D1 shim.
+// are not scheduled chores, an ordinary message edited in place under the
+// pinned board since 1 Dec 2026 (a pin before 30 Nov, then moved to the bottom). Real SQLite behind the D1 shim.
 import { DatabaseSync } from 'node:sqlite';
 import { readFileSync } from 'node:fs';
 import { beforeEach, afterEach, describe, it, expect, vi } from 'vitest';
@@ -113,7 +113,7 @@ describe('the pad', () => {
     expect(sentTo('sendMessage').filter((c) => /Quick log/.test(c.body.text))).toHaveLength(0);
   });
 
-  describe('at the bottom of the chat', () => {
+  describe('where it sits', () => {
     const textOf = (id) => sentTo('editMessageText').filter((c) => c.body.message_id === id).at(-1).body.text;
     const botSent = (id, ephemeral = 0) => sql.prepare(`INSERT INTO sent_messages
       (chat_id, message_id, is_ephemeral, delete_after, created_at) VALUES (1, ?, ?, ?, ?)`)
@@ -121,46 +121,23 @@ describe('the pad', () => {
     const personSaid = (id, at = NOW) => sql.prepare(`INSERT INTO webhook_updates (update_id, payload, state, received_at)
       VALUES (?, ?, 'done', ?)`).run(id, JSON.stringify({ update_id: id,
       message: { message_id: id, chat: { id: 1, type: 'supergroup' }, from: nick, text: 'hi' } }), at);
-    const float = async () => (await import('../src/quick.js')).floatPads(env, NOW);
+    const quick = () => command('/quick');
 
-    it('moves under a newer bot message: sent again, the old one deleted', async () => {
+    it('stays put when nags and people talk below it', async () => {
+      const { runCron } = await import('../src/cron.js');
       await setUp();
       const pad = padId();
       botSent(pad + 1);
-      await float();
-      expect(padId()).toBeGreaterThan(pad + 1);
-      expect(sentTo('sendMessage').filter((c) => /Quick log/.test(c.body.text))).toHaveLength(1);
-      expect(sentTo('deleteMessage').map((c) => c.body.message_id)).toEqual([pad]);
-      expect(sentTo('pinChatMessage')).toEqual([]);
-    });
-
-    it("moves under a person's newer message too", async () => {
-      await setUp();
-      const pad = padId();
-      personSaid(pad + 1);
-      await float();
-      expect(padId()).not.toBe(pad);
-    });
-
-    it('stays put when it is already the last message', async () => {
-      await setUp();
-      const pad = padId();
-      // The "Added" replies were sent after it.
-      sql.exec('DELETE FROM sent_messages');
-      botSent(pad - 1);
-      personSaid(pad - 2);
-      // A person's message from long ago, or an ephemeral id, says nothing.
-      personSaid(pad + 5, NOW - 3600000);
-      botSent(pad + 6, 1);
-      await float();
+      personSaid(pad + 2);
+      await runCron(env);
       expect(padId()).toBe(pad);
-      expect(calls).toEqual([]);
+      expect(sentTo('sendMessage').filter((c) => /Quick log/.test(c.body.text))).toHaveLength(0);
+      expect(sentTo('deleteMessage').map((c) => c.body.message_id)).not.toContain(pad);
     });
 
-    it('takes an old pinned pad Telegram will not delete off the pin bar, blanked', async () => {
+    it('takes an old pinned pad Telegram will not delete off the pin bar, blanked, on a bare /quick', async () => {
       await setUp();
       const pad = padId();
-      botSent(pad + 1);
       fetch.mockImplementation(async (url, init) => {
         const body = JSON.parse(init.body);
         calls.push({ url: String(url), body });
@@ -169,7 +146,7 @@ describe('the pad', () => {
         }
         return new Response(JSON.stringify({ ok: true, result: { message_id: nextId++ } }));
       });
-      await float();
+      await quick();
       expect(padId()).not.toBe(pad);
       expect(textOf(pad)).toContain('Moved to the bottom of the chat');
       expect(sentTo('unpinChatMessage').map((c) => c.body.message_id)).toEqual([pad]);
@@ -191,15 +168,6 @@ describe('the pad', () => {
       expect(padId()).toBe(777);
       // Its own copy goes; the pad it read is the winner's to retire.
       expect(sentTo('deleteMessage').map((c) => c.body.message_id)).not.toContain(pad);
-    });
-
-    it('moves at the end of the cron tick that sent something below it', async () => {
-      const { runCron } = await import('../src/cron.js');
-      await setUp();
-      const pad = padId();
-      botSent(pad + 1);
-      await runCron(env);
-      expect(padId()).toBeGreaterThan(pad + 1);
     });
 
     it('unpins a refused board when a new board took its place meanwhile', async () => {
@@ -274,11 +242,12 @@ describe('a tap', () => {
     await tap(`q:${buttons()[0].id}`);
     expect(quickLogs()).toMatchObject([{ reminder_text: 'vacuum', state: 'done', done_by: '@Dodgerblueee', done_at: NOW, scored: 1 }]);
     expect(toast()).toBe('🧹 Vacuum: logged, 1 ✅');
-    // The receipt, then the pad sent again under it.
-    const [receipt, pad] = sentTo('sendMessage').slice(-2);
+    // The receipt below, and the pad edited where it is.
+    const receipt = sentTo('sendMessage').at(-1);
     expect(receipt.body.text).toBe('😻 <s>🧹 Vacuum</s> — done by @Dodgerblueee at 12:00 PM.');
-    expect(pad.body.text).toMatch(/^⚡ <b>Quick log/);
-    expect(sentTo('deleteMessage').map((c) => c.body.message_id)).toEqual([500]);
+    expect(sentTo('editMessageText').find((c) => c.body.message_id === 500).body.text).toMatch(/^⚡ <b>Quick log/);
+    expect(padId()).toBe(500);
+    expect(sentTo('deleteMessage')).toEqual([]);
     const undo = receipt.body.reply_markup.inline_keyboard[0][0];
     expect(undo).toEqual({ text: '↩️ Not done', callback_data: `qu:${quickLogs()[0].id}` });
 
