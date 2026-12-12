@@ -11,7 +11,7 @@ import { nextOccurrence, fmtLocal, deferQuietHours } from './time.js';
 import { getTz, senderName, isScored, householdRoster, householdNames, householdNamesFrom, canonName,
          creditTogether, rememberMember, forgetMember, isMember, nicknames, CREDIT_SEP, QUICK_TAP_ID } from './household.js';
 import { nagButtons, snoozedButtons, snoozeButtons, nagHtml, snoozedHtml, firingCard,
-         editNag, deleteNag, sendNag, deleteNagRef, nagChat, isEphemeralNag,
+         editNag, replaceNag, nagChat, isEphemeralNag,
          isHouseholdDeferred, nagBelongsTo,
          completeFiring, doneClaim, runDoneClaim, showPausedCard,
          MAX_SNOOZES, SNOOZE_CODES, POSTPONE_DAYS } from './nag.js';
@@ -805,23 +805,12 @@ async function cmdPoke(env, ctx) {
   for (const f of results) {
     const r = await env.DB.prepare('SELECT * FROM reminders WHERE id = ?').bind(f.reminder_id).first();
     if (!r) continue;
-    if (f.last_message_id) await deleteNag(env, f);
-    if (f.last_sticker_id) await deleteMessage(env, nagChat(f), f.last_sticker_id);
     // The card comes back as whatever it already was. Re-sending everything
     // as a plain nag handed an overdue one-off a Snooze it can only refuse,
     // and turned a 😴 notice into a nag while its snooze was still in force —
     // which ↩️ Back then read as a live nag.
     const card = firingCard(r, f, tz);
-    const ref = await sendNag(env, f, card[0], card[1]);
-    // Bound to the message id this poke read: a cron re-nag landing in the
-    // same second also re-sends, and two unconditional writes left one card
-    // untracked — live buttons on a nag nothing would ever clean up.
-    const upd = await env.DB.prepare(
-      `UPDATE firings SET last_message_id = ?, last_message_ephemeral = ?, last_sticker_id = NULL
-        WHERE id = ? AND state = 'nagging' AND last_message_id IS ? AND nag_user_id IS ?`
-    ).bind(ref ? ref.id : null, ref && ref.ephemeral ? 1 : 0, f.id, f.last_message_id,
-      f.nag_user_id ?? null).run();
-    if (!upd.meta.changes && ref) await deleteNagRef(env, f, ref);
+    await replaceNag(env, f, card[0], card[1]);
   }
 }
 

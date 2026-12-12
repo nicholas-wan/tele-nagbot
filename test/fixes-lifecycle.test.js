@@ -546,7 +546,7 @@ describe('firing lifecycle fixes', () => {
       const claim = renag(runs);
       expect(claim, 'the overdue firing is re-nagged').toBeTruthy();
       // Hourly from here, the claim bound to the nag slot this tick read.
-      expect(claim.args).toEqual([4, NOON + HOUR, 5, NOON - HOUR]);
+      expect(claim.args).toEqual([4, NOON + HOUR, 5, NOON - HOUR, NOON]);
       const card = sentTo('sendMessage').find((c) => /clear poop/.test(c.body.text || ''));
       expect(card.body.text).toMatch(/^⏰/);
       expect(card.body.text).toMatch(/Nagging since/);

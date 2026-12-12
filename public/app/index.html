@@ -2,29 +2,47 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="format-detection" content="telephone=no">
 <title>Nag-Bot</title>
 <script>
-// The first screen's request, started before Telegram's SDK has loaded. The
-// SDK is a blocking script (the page needs its theme colours before it
-// draws), and every fetch used to wait behind it; the signed launch data is
-// already in the URL, so the list is asked for here, alongside it. The page
-// uses this answer only when the SDK's own initData matches it exactly, and
-// asks again if it was refused, so a misread here costs nothing. Squashbot's
-// page does the same.
+// Keep the deadline active while reading the body as well as the headers.
+async function requestJson(path, init) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 15000);
+  try {
+    const response = await fetch(`/api/app/${path}`, { ...init, signal: controller.signal });
+    const data = await response.json().catch(() => null);
+    return { status: response.status, ok: response.ok, data };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// Start the list alongside the SDK. Only use it if the signed launch data
+// exactly matches what Telegram hands the page.
 window.earlyFetch = (() => {
   try {
     const initData = new URLSearchParams(location.hash.slice(1)).get('tgWebAppData');
     if (!initData) return null;
     const path = 'chores';
-    const response = fetch(`/api/app/${path}`, { headers: { Authorization: `tma ${initData}` } });
+    const response = requestJson(path, { headers: { Authorization: `tma ${initData}` } });
     response.catch(() => {});
     return { initData, path, response };
   } catch { return null; }
 })();
+// Let the page paint and offer a retry even if Telegram's SDK stalls.
+const sdkReady = new Promise((resolve) => {
+  const script = document.createElement('script');
+  const timer = setTimeout(() => resolve(null), 12000);
+  script.onload = script.onerror = () => {
+    clearTimeout(timer);
+    resolve(window.Telegram && window.Telegram.WebApp);
+  };
+  script.src = 'https://telegram.org/js/telegram-web-app.js';
+  document.head.append(script);
+});
 </script>
-<script src="https://telegram.org/js/telegram-web-app.js"></script>
 <style>
   /* Telegram hands the page its own theme as --tg-theme-* variables, so the
      sheet matches the chat it opens over. The fallbacks are for the local
@@ -145,7 +163,33 @@ window.earlyFetch = (() => {
     background: color-mix(in srgb, var(--link) 12%, var(--section));
   }
 
-  .row.chore { padding-right: 12px; }
+  main, .toast { max-width: 640px; margin-inline: auto; }
+  .group + .group { margin-top: 20px; }
+  .group h2 {
+    display: flex; align-items: baseline; gap: 7px; margin: 0 12px 7px;
+    font-size: 15px; font-weight: 650; letter-spacing: -0.01em;
+  }
+  .group h2 span { font-size: 14px; font-weight: 500; color: var(--hint); font-variant-numeric: tabular-nums; }
+  .due h2, .due h2 span { color: var(--alert); }
+  .due .section { box-shadow: inset 3px 0 color-mix(in srgb, var(--alert) 60%, transparent); }
+  .stale { align-items: center; padding-block: 4px; }
+  .stale span { flex: 1; }
+  .stale button {
+    min-height: 44px; padding: 0 6px; border: 0; background: none;
+    color: var(--link); font-weight: 600; cursor: pointer;
+  }
+  .row.chore { padding: 0 12px 0 0; }
+  .row.chore .open { padding: 12px 0 12px 14px; min-height: 52px; outline-offset: -3px; }
+  .row.chore .meta { white-space: normal; overflow-wrap: anywhere; }
+  .row.chore .status { margin-top: 2px; }
+  .row.chore .alert { font-weight: 500; }
+  .row.chore .emo { padding-top: 2px; }
+  @media (max-width: 360px) {
+    body { padding-inline: 10px; }
+    .row.chore, .row.chore .open { gap: 7px; }
+    .row.chore .open { padding-left: 10px; }
+    .row.chore .quick { min-width: 60px; padding-inline: 10px; }
+  }
   .row.chore.settling .status { color: var(--hint); }
   .main.open {
     display: flex; align-items: center; gap: 12px; border: 0; background: none; padding: 0;
@@ -166,7 +210,11 @@ window.earlyFetch = (() => {
   .quick::after { content: ""; position: absolute; inset: -8px -4px; }
   .quick:active { background: color-mix(in srgb, var(--accent) calc(var(--tint) + 10%), transparent); }
   .quick.done, .quick.done:disabled { background: var(--accent); color: var(--accent-text); opacity: 1; }
-  .bar { display: flex; gap: 8px; align-items: stretch; margin: 0 0 14px; }
+  .bar {
+    display: flex; gap: 8px; align-items: stretch; margin: -4px 0 10px; padding: 4px 0 8px;
+    position: sticky; top: 0; background: var(--bg); z-index: 2;
+  }
+  .chore button { scroll-margin-top: 64px; }
   .bar .seg { flex: 1; margin: 0; }
   .seg {
     display: flex; gap: 4px; padding: 3px; margin: 0 0 14px; border-radius: 10px;
@@ -184,6 +232,7 @@ window.earlyFetch = (() => {
     flex: none; width: 44px; border: 0; border-radius: 10px; cursor: pointer; color: var(--link);
     background: color-mix(in srgb, var(--hint) 16%, transparent); display: grid; place-items: center;
   }
+  .bar .add { background: var(--accent); color: var(--accent-text); }
   .add svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; }
   .add:active { opacity: 0.6; }
   .count { flex: none; font-weight: 700; font-size: 17px; font-variant-numeric: tabular-nums; }
@@ -226,13 +275,16 @@ window.earlyFetch = (() => {
     background: none; font-size: 17px; caret-color: var(--accent);
   }
   .field.stack input::placeholder { color: color-mix(in srgb, var(--hint) 75%, transparent); }
-  .chips { display: flex; gap: 8px; overflow-x: auto; scrollbar-width: none; margin: 0 -14px; padding: 2px 14px; }
-  .chips::-webkit-scrollbar { display: none; }
+  .chips { display: flex; flex-wrap: wrap; gap: 8px; padding: 4px 0; }
+  .field.stack input:focus { box-shadow: inset 0 -2px var(--accent); }
+  .field.stack input[aria-invalid=true] { box-shadow: inset 0 -2px var(--danger); }
+  .issue { color: var(--danger); font-size: 14px; overflow-wrap: anywhere; }
+  .issue:empty { display: none; }
   .chip {
-    flex: none; min-height: 34px; padding: 0 12px; border: 0; border-radius: 999px; cursor: pointer; font-size: 14px;
+    flex: none; min-height: 38px; padding: 0 11px; border: 0; border-radius: 999px; cursor: pointer; font-size: 14px;
     background: color-mix(in srgb, var(--link) 12%, transparent); color: var(--link); position: relative;
   }
-  .chip::after { content: ""; position: absolute; inset: -5px -4px; }
+  .chip::after { content: ""; position: absolute; inset: -3px -2px; }
   .chip.on { background: var(--link); color: var(--accent-text); }
 
   .primary {
@@ -278,21 +330,19 @@ window.earlyFetch = (() => {
   :root.dark .toast { background: rgba(58, 58, 60, 0.94); }
   @media (prefers-color-scheme: dark) { :root:not(.tg) .toast { background: rgba(58, 58, 60, 0.94); } }
   .toast.show { transform: none; visibility: visible; transition: transform 0.22s ease-out; pointer-events: auto; }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { transition: none !important; animation: none !important; }
+  }
   .busy { opacity: 0.6; pointer-events: none; transition: opacity 0.15s; }
 </style>
 </head>
 <body>
-<main id="app"></main>
+<main id="app"><div class="empty" role="status">Loading chores…</div></main>
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 <script>
 'use strict';
 
-const tg = window.Telegram && window.Telegram.WebApp;
-const inTelegram = Boolean(tg && tg.initData);
-// Opened in a browser on this machine, the page draws sample chores so its
-// screens can be checked without Telegram. Nothing it does reaches the bot:
-// the API refuses any request Telegram did not sign.
-const preview = !inTelegram && /^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname);
+let tg, inTelegram = false, preview = false;
 // Telegram's own header and background take the page's grey, so the sheet is
 // one surface; urgent text follows its light or dark theme.
 function applyTheme() {
@@ -304,7 +354,7 @@ function tgCall(fn) {
 // Whether this Telegram has a method: an older one logs a warning, or throws,
 // for anything newer than it.
 const tgHas = (version) => inTelegram && typeof tg.isVersionAtLeast === 'function' && tg.isVersionAtLeast(version);
-if (inTelegram) {
+function connectTelegram() {
   document.documentElement.classList.add('tg');
   applyTheme();
   tg.onEvent('themeChanged', applyTheme);
@@ -312,6 +362,9 @@ if (inTelegram) {
   tgCall(() => tg.setBackgroundColor('secondary_bg_color'));
   // The bar Telegram draws the Add button on, in the page's grey too.
   if (tgHas('7.10')) tgCall(() => tg.setBottomBarColor('secondary_bg_color'));
+  tg.BackButton.onClick(back);
+  if (tg.MainButton) tg.MainButton.onClick(() => { if (mainAction) mainAction(); });
+  tgCall(() => tg.onEvent('activated', freshen));
   tg.ready();
 }
 
@@ -433,7 +486,7 @@ function takeEarlyFetch(method, path) {
   if (!early || method !== 'GET' || early.path !== path) return null;
   window.earlyFetch = null;
   if (!inTelegram || early.initData !== tg.initData) return null;
-  return early.response.catch(() => null);
+  return early.response;
 }
 
 // When Telegram does not answer the bot's membership check in time, the bot
@@ -441,13 +494,27 @@ function takeEarlyFetch(method, path) {
 // again a moment later, twice at most.
 const RETRY_WAITS_MS = [600, 1500];
 
-async function api(method, path, body) {
-  if (preview) return previewApi(method, path, body);
+function validReply(method, path, data) {
+  const row = (c) => c && Number.isSafeInteger(c.id) && typeof c.text === 'string';
+  const rows = (items, check) => Array.isArray(items) && items.every(check);
+  const detail = (c) => row(c) && rows(c.parents, row) && rows(c.family, row);
+  if (path.startsWith('stats/')) {
+    return data.view === path.slice(6) && Number.isFinite(data.total)
+      && rows(data.people, (p) => p && typeof p.name === 'string' && Number.isFinite(p.count))
+      && rows(data.recent, (r) => r && typeof r.who === 'string' && typeof r.text === 'string');
+  }
+  if (!rows(data.members, (m) => m && Number.isSafeInteger(m.userId) && typeof m.name === 'string')) return false;
+  if (method === 'GET' && path !== 'chores') return detail(data.chore) && path === `chore/${data.chore.id}`;
+  return rows(data.chores, row) && data.me && Number.isSafeInteger(data.me.id)
+    && (method === 'GET' || (typeof data.message === 'string' && (data.chore === null || detail(data.chore))));
+}
+
+async function request(method, path, body) {
   const early = takeEarlyFetch(method, path);
   let response = early && await early;
   for (let attempt = 0; ; attempt++) {
     if (!response || response.status === 401) {
-      response = await fetch(`/api/app/${path}`, {
+      response = await requestJson(path, {
         method,
         headers: {
           Authorization: `tma ${inTelegram ? tg.initData : ''}`,
@@ -456,19 +523,39 @@ async function api(method, path, body) {
         body: body ? JSON.stringify(body) : undefined,
       });
     }
-    let data = {};
-    try { data = await response.json(); } catch { /* an empty body reads as a failure */ }
-    if (response.status === 503 && data.retry && attempt < RETRY_WAITS_MS.length) {
+    const { data, status } = response;
+    if (status === 401 || status === 403) {
+      return { status, ok: false, message: data?.message || 'Reopen the app from the pinned board.' };
+    }
+    // Only this explicit, pre-mutation refusal is safe to retry on a POST.
+    if (status === 503 && data?.ok === false && data.retry === true) {
+      if (attempt >= RETRY_WAITS_MS.length) {
+        return { status, ok: false, message: 'Telegram is taking too long. Try again in a moment.' };
+      }
       await new Promise((resolve) => setTimeout(resolve, RETRY_WAITS_MS[attempt]));
       response = null;
       continue;
     }
-    // Out of retries, the bot's "Trying again…" is no longer true.
-    if (response.status === 503 && data.retry) data.message = 'Telegram is taking too long. Try again in a moment.';
-    // A reply that is not the bot's own (a proxy's error page) still says
-    // something.
-    if (!data.message && !response.ok) data.message = 'Something went wrong. Please try again.';
-    return { status: response.status, ok: response.ok && data.ok !== false, ...data };
+    if (!response.ok || typeof data?.ok !== 'boolean' || (!data.ok && typeof data.message !== 'string')) {
+      throw new Error('Unexpected response');
+    }
+    if ((data.ok || data.chores != null) && !validReply(method, path, data)) throw new Error('Incomplete response');
+    return { ...data, status, ok: data.ok };
+  }
+}
+
+async function api(method, path, body) {
+  if (preview) return previewApi(method, path, body);
+  try {
+    return await request(method, path, body);
+  } catch (error) {
+    if (method !== 'POST') throw error;
+    // A change may have landed even if we never received its answer. Keep
+    // the draft, refresh the underlying state and never replay the write.
+    const id = state.screen === 'chore' && state.chore.id;
+    await Promise.all([refreshList(), id && refreshChore(id)]);
+    toast('Couldn’t confirm that change. Check your chores before trying again.', 'error');
+    return null;
   }
 }
 
@@ -496,6 +583,7 @@ async function run(button, work, { silent = false } = {}) {
 }
 
 function blockedBy(result) {
+  if (state.screen === 'blocked') return true;
   if (result.status === 401 || result.status === 403) {
     trail = [];
     go('blocked', { message: result.message }, false);
@@ -528,7 +616,6 @@ function back() {
   if (state.screen === 'list') refreshList();
   else if (state.screen === 'chore') refreshChore(state.chore.id);
 }
-if (inTelegram) tg.BackButton.onClick(back);
 
 // A sub-screen's title. The two roots (Chores, Stats) have none: their switch
 // is the top of the page, and Telegram's header already says where you are.
@@ -585,7 +672,6 @@ function syncMainButton() {
     tg.MainButton.setParams({ text: wanted.scored ? 'Add chore' : 'Add reminder', is_visible: true, is_active: true });
   });
 }
-if (inTelegram && tg.MainButton) tg.MainButton.onClick(() => { if (mainAction) mainAction(); });
 
 // Swiping the sheet away with a half-typed chore asks first.
 let guarded = false;
@@ -652,7 +738,7 @@ function failed() {
 // its AM/PM, and the board's generic 📌 is no icon at all.
 const PIN = '📌';
 const LEADING_EMOJI = /^\p{Extended_Pictographic}️?\s*/u;
-const keepTime = (text) => String(text || '').replace(/ (AM|PM)\b/g, ' $1');
+const keepTime = (text) => String(text || '').replace(/ (AM|PM)\b/g, '\u00a0$1');
 const emoji = (c) => (c.emoji && c.emoji !== PIN ? c.emoji : '');
 const title = (c) => [emoji(c), c.text].filter(Boolean).join(' ');
 const urgent = (c) => c.state === 'nagging' || c.state === 'overdue';
@@ -684,7 +770,7 @@ function choreRow(c) {
   // a deliberate choice: both are done from the chore's own screen.
   const quick = c.live && urgent(c);
   return h('div', { class: 'row chore' },
-    h('button', { class: 'main open', onpointerdown: () => prefetch(c.id), onclick: () => openChore(c.id) },
+    h('button', { class: 'main open', onpointerdown: (e) => { if (e.pointerType !== 'touch') prefetch(c.id); }, onclick: () => openChore(c.id) },
       h('span', { class: 'emo', 'aria-hidden': 'true' }, emoji(c)),
       h('div', { class: 'text' },
         h('div', { class: 'title' }, c.text),
@@ -697,15 +783,33 @@ function choreRow(c) {
     }, 'Done') : null);
 }
 
+// Keep the board order inside each group. A snoozed firing can be live
+// without being due, so use the same urgency check as the Done buttons.
+function choreGroups(chores) {
+  const due = [], upcoming = [], paused = [];
+  for (const c of chores) {
+    const group = c.paused || c.state === 'paused' ? paused : urgent(c) ? due : upcoming;
+    group.push(c);
+  }
+  return [['Due now', due], ['Upcoming', upcoming], ['Paused', paused]]
+    .filter(([, entries]) => entries.length)
+    .map(([label, entries]) => h('section', { class: entries === due ? 'group due' : 'group' },
+      h('h2', null, label, h('span', null, entries.length)),
+      h('div', { class: 'section' }, entries.map(choreRow))));
+}
+
 function list() {
   const { chores, vacation } = state.data;
   return [
     rootTop(),
     sections('list'),
+    state.stale ? h('div', { class: 'banner stale', role: 'status' },
+      h('span', null, 'Couldn’t refresh. Showing saved chores.'),
+      h('button', { onclick: (event) => run(event.currentTarget, refreshList) }, 'Retry')) : null,
     vacation ? h('div', { class: 'banner' }, h('span', { 'aria-hidden': 'true' }, '✈️'),
       h('div', null, `All paused until ${vacation}. `, h('b', null, '/resume all'), ' in the chat wakes the cats.')) : null,
     chores.length
-      ? h('div', { class: 'section' }, chores.map(choreRow))
+      ? choreGroups(chores)
       : [h('div', { class: 'empty' }, h('div', { class: 'big' }, '😺'),
         h('div', { class: 'what' }, 'No chores yet'),
         h('div', null, 'Add one and the cats will nag until it’s done.')),
@@ -893,7 +997,30 @@ function chore() {
   ];
 }
 
-const EXAMPLES = ['7pm daily', 'every Mon, Thu 8am', 'every 2 weeks', 'on the 1st', 'tomorrow 9:30am', 'in 20m'];
+const EXAMPLES = ['in 20m', '7pm daily', 'tomorrow 9:30am', 'every Mon, Thu 8am', 'every 2 weeks 9am', 'every 1st 9am'];
+
+function assigneeOptions(members, selected) {
+  return [h('option', { value: '', selected: !selected }, 'Anyone'),
+    ...members.map((member) => h('option', {
+      value: String(member.userId), selected: selected === String(member.userId),
+    }, member.name))];
+}
+
+// The launch GET can finish after the user starts typing. Update only the
+// select so their keyboard, text selection and draft stay where they are.
+function fillAssignees(members) {
+  if (state.screen !== 'add' || state.members.length || !members?.length) return;
+  state.members = members;
+  document.getElementById('assignee')?.replaceChildren(...assigneeOptions(members, state.values.assignee));
+}
+
+function addIssue(message = '') {
+  state.issue = message;
+  const issue = document.getElementById('add-issue');
+  const input = document.getElementById('text');
+  if (issue) issue.textContent = message;
+  if (input) input.setAttribute('aria-invalid', String(Boolean(message)));
+}
 
 function add() {
   const values = state.values;
@@ -909,7 +1036,8 @@ function add() {
       if (values.chip && base.endsWith(values.chip)) base = base.slice(0, -values.chip.length).trim();
       const same = values.chip === text;
       values.chip = same ? null : text;
-      values.text = same ? base : `${base} ${text}`.trim();
+      values.text = same ? base : `${base} ${text}`;
+      addIssue();
       input().value = values.text;
       for (const chip of event.currentTarget.parentNode.children) {
         const on = chip.textContent === values.chip;
@@ -918,31 +1046,42 @@ function add() {
       }
       guardClosing(Boolean(values.text));
       input().focus();
+      if (!base && !same) input().setSelectionRange(0, 0);
     },
   }, text);
   return [
     header(values.scored ? 'Add chore' : 'Add reminder'),
     // The text is a plain row of its section, as Telegram's own fields are:
     // its heading above, no box inside the box.
-    h('label', { class: 'label', for: 'text' }, 'What, and when'),
+    h('label', { class: 'label', for: 'text' }, 'What and when'),
     h('div', { class: 'section' },
       h('div', { class: 'field stack' },
         h('input', {
           id: 'text', type: 'text', value: values.text, placeholder: 'trash 7pm daily', maxLength: 240,
           autocomplete: 'off', autocapitalize: 'off', enterKeyHint: 'done',
-          oninput: (event) => { values.text = event.target.value; guardClosing(Boolean(values.text.trim())); },
-          onkeydown: (event) => { if (event.key === 'Enter') save(document.getElementById('save')); },
+          'aria-describedby': 'add-issue', 'aria-invalid': String(Boolean(state.issue)),
+          oninput: (event) => {
+            values.text = event.target.value;
+            if (state.issue) addIssue();
+            if (values.chip && !values.text.trim().endsWith(values.chip)) {
+              values.chip = null;
+              const chip = app.querySelector('.chip.on');
+              chip?.classList.remove('on');
+              chip?.setAttribute('aria-pressed', 'false');
+            }
+            guardClosing(Boolean(values.text.trim()));
+          },
+          onkeydown: (event) => { if (event.key === 'Enter' && !event.isComposing) save(document.getElementById('save')); },
         }),
+        h('div', { id: 'add-issue', class: 'issue', role: 'alert' }, state.issue || ''),
         h('div', { class: 'chips', role: 'group', 'aria-label': 'When' }, EXAMPLES.map(example))),
       h('div', { class: 'field' }, h('span', { class: 'name' }, 'Assigned'),
-        h('select', { 'aria-label': 'Assigned', onchange: (event) => { haptic('select'); values.assignee = event.target.value; } },
-          h('option', { value: '', selected: !values.assignee }, 'Anyone'),
-          members.map((member) => h('option', {
-            value: String(member.userId), selected: values.assignee === String(member.userId),
-          }, member.name)))),
+        h('select', { id: 'assignee', 'aria-label': 'Assigned',
+          onchange: (event) => { haptic('select'); values.assignee = event.target.value; addIssue(); } },
+          assigneeOptions(members, values.assignee))),
       toggle('Points', values.scored ? 'Counts on the leaderboard' : 'A reminder — no points', values.scored,
         (event) => { haptic('select'); values.scored = event.target.checked; render(); })),
-    h('div', { class: 'note' }, 'Written as in the chat after /chore. A time is needed; the rest is optional.'),
+    h('div', { class: 'note' }, 'Type a time or tap a suggestion. Tap it again to remove it.'),
     // In Telegram the Add is its own bottom button (syncMainButton).
     inTelegram && tg.MainButton ? null : h('button', { id: 'save', class: 'primary', onclick: (event) => save(event.currentTarget) },
       values.scored ? 'Add chore' : 'Add reminder'),
@@ -959,7 +1098,11 @@ function stats() {
   }, label);
   const top = [rootTop(), sections('stats'),
     h('div', { class: 'seg small', role: 'group', 'aria-label': 'Week' }, view('week', 'This week'), view('last', 'Last week'))];
-  if (!s) return [top, h('div', { class: 'label' }, ' '), bones(3, 'action')];
+  const retry = state.error && [
+    h('div', { class: 'note', role: 'alert' }, state.error),
+    h('button', { class: 'primary', onclick: () => showStats(state.view) }, 'Try again'),
+  ];
+  if (!s) return [top, retry || [h('div', { class: 'label' }, ' '), bones(3, 'action')]];
   // A person's count includes what they did together, so the meta line says
   // how it splits and the numbers add up. In a week a bonus moved someone's
   // points, everyone's number is points and the meta line leads with their
@@ -979,7 +1122,7 @@ function stats() {
     h('span', { class: 'count', 'aria-label': boosted ? `${person.points} points, ${person.count} done` : `${person.count} done` },
       boosted ? person.points : person.count)));
   return [
-    top,
+    top, retry,
     s.total || s.expired ? [
       h('div', { class: 'label' }, `Week of ${s.week} · ${s.total} done`),
       s.bonus ? h('div', { class: 'note', style: 'margin-bottom: 8px' }, s.bonus) : null,
@@ -1011,6 +1154,8 @@ function stats() {
 // only freshens it.
 let lastList = null;
 const statsCache = {};
+const statsSeq = {};
+let listLoad = 0;
 let statsView = 'week';
 
 // The first load's skeleton already draws the live switch and +, so the page
@@ -1018,11 +1163,14 @@ let statsView = 'week';
 // person is still waiting on the list. Moved on to Add or Stats, they keep
 // that screen: the list fills in behind it, and Back from Add leads to it.
 async function loadList(push = true) {
+  const mine = listLoad = ++seq;
+  const origin = state;
   const first = state.screen === 'loading' || state.screen === 'failed';
   const result = first
     ? await api('GET', 'chores').catch(() => null)
     : await run(null, () => api('GET', 'chores'));
   if (result && blockedBy(result)) return;
+  if (mine !== listLoad || mine < listSeq || state.screen === 'blocked') return;
   const waiting = state.screen === 'loading' || state.screen === 'failed' || state.screen === 'list';
   if (!result || !result.ok) {
     const message = result ? result.message : OFFLINE;
@@ -1034,8 +1182,10 @@ async function loadList(push = true) {
     }
     return;
   }
+  listSeq = mine;
   lastList = result;
-  if (!first || waiting) { go('list', { data: result }, push); return; }
+  fillAssignees(result.members);
+  if ((!first && state === origin) || waiting) { go('list', { data: result }, push); return; }
   const listed = trail.find((entry) => entry.screen === 'list');
   if (listed) listed.data = result;
   else if (state.screen === 'add') leadBack({ screen: 'list', data: result });
@@ -1059,17 +1209,18 @@ function showList() {
 }
 
 async function showStats(view) {
+  const mine = statsSeq[view] = ++seq;
   statsView = view;
   go('stats', { view, data: statsCache[view] || null }, false);
   const result = await api('GET', `stats/${view}`).catch(() => null);
   if (result && blockedBy(result)) return;
-  const here = state.screen === 'stats' && state.view === view;
-  if (!result || !result.ok) {
-    if (here) toast(result ? result.message : OFFLINE, 'error');
-    return;
-  }
-  statsCache[view] = result;
-  if (here) { state.data = result; render(); }
+  if (mine !== statsSeq[view]) return;
+  const shown = [state, ...trail].find((entry) => entry.screen === 'stats' && entry.view === view);
+  if (result?.ok) statsCache[view] = result;
+  if (!shown) return;
+  if (result?.ok) shown.data = result;
+  else shown.error = result?.message || OFFLINE;
+  if (shown === state) render();
 }
 
 // Quiet refreshes behind a screen already drawn: no busy state, no toast,
@@ -1077,13 +1228,22 @@ async function showStats(view) {
 async function refreshList() {
   const mine = ++seq;
   const result = await api('GET', 'chores').catch(() => null);
-  if (!result || !result.ok || mine < listSeq) return;
+  if ((result && blockedBy(result)) || mine < listSeq) return;
+  if (!result?.ok) {
+    if (state.screen === 'list' && !state.stale) {
+      state.stale = true;
+      render();
+    }
+    return;
+  }
   applyList(result, mine, false);
+  if (state.screen === 'add' && !trail.length) leadBack({ screen: 'list', data: result });
 }
 async function refreshChore(id) {
   const mine = ++seq;
+  const origin = state;
   const result = await api('GET', `chore/${id}`).catch(() => null);
-  if (!result || mine < choreSeq || state.screen !== 'chore' || state.chore.id !== id) return;
+  if (!result || blockedBy(result) || mine < choreSeq || state !== origin || state.screen !== 'chore' || state.chore.id !== id) return;
   choreSeq = mine;
   if (!result.ok) {
     toast(result.message, 'error');
@@ -1100,18 +1260,19 @@ async function openChore(id, push = true) {
   const row = listed && listed.data.chores.find((entry) => entry.id === id);
   const me = listed && listed.data.me;
   if (row) go('chore', { chore: { ...row, partial: true }, me, doneBy: false }, push);
+  const origin = state;
   const hit = prefetched.get(id);
   prefetched.delete(id);
   const mine = ++seq;
   let result = hit && Date.now() - hit.at < 8000 ? await hit.promise : null;
+  if (!result && (origin !== state || mine < choreSeq)) return;
   if (!result) result = await run(null, () => api('GET', `chore/${id}`));
-  const stillHere = state.screen === 'chore' && state.chore && state.chore.id === id;
+  if (result && blockedBy(result)) return;
+  if (origin !== state || mine < choreSeq) return;
   if (!result) {
-    if (row && stillHere && state.chore.partial) back();
+    if (row && state.chore.partial) back();
     return;
   }
-  if (blockedBy(result)) return;
-  if (row && !stillHere) return; // moved on
   choreSeq = mine;
   if (!result.ok) {
     toast(result.message, 'error');
@@ -1144,16 +1305,20 @@ function settle(result, { quiet = false, id = null, mine = ++seq } = {}) {
   if (!result.chores) return;
   const showing = state.screen === 'chore' && state.chore && state.chore.id === id;
   if (showing && result.chore) {
-    if (mine < choreSeq) return;
-    choreSeq = mine;
-    applyList(result, mine, false);
+    if (mine < choreSeq) {
+      commitList(result, mine, false);
+      refreshChore(id);
+      return;
+    }
+    choreSeq = ++seq;
+    commitList(result, mine, false);
     state.chore = result.chore;
     state.doneBy = false;
     render();
   } else {
     // A reply that lands while the person is adding a chore updates the list
     // behind them; it never takes the half-typed one away.
-    applyList(result, mine, showing);
+    commitList(result, mine, showing);
   }
 }
 
@@ -1171,7 +1336,7 @@ function finishDone(result, c, seq) {
   }
   const next = result.chore && result.chore.next ? ` · next ${keepTime(result.chore.next)}` : '';
   toast(`${title(c)} — done${next}`, 'success', undoFor(result));
-  applyList(result, seq, here);
+  commitList(result, seq, here);
 }
 
 // The toast's Undo for a reply that carries one — what the chat offers after
@@ -1205,14 +1370,35 @@ function undoFor(result) {
 // taps can be in flight, and an older one must not undo a newer one.
 let seq = 0;
 let listSeq = 0;
+let lastWrite = 0;
+// A Back/activate GET started during a write may have read the old list.
+// Compare the request start to the previous reply, not its start. Any
+// overlap makes commit order unknowable, even when replies arrive in order.
+function commitList(result, mine, show) {
+  if (state.screen === 'blocked') return;
+  const overlap = mine < lastWrite;
+  lastWrite = ++seq;
+  if (overlap) {
+    listSeq = lastWrite;
+    if (show && state.screen !== 'list') {
+      trail = [];
+      go('list', { data: lastList || result }, false);
+    }
+    return refreshList();
+  }
+  applyList(result, lastWrite, show);
+  if (state.screen === 'add' && !trail.length) leadBack({ screen: 'list', data: result });
+}
+
 function applyList(result, mine, show) {
-  if (mine < listSeq) return;
+  if (mine < listSeq || state.screen === 'blocked') return;
   listSeq = mine;
   lastList = result;
+  fillAssignees(result.members);
   const listed = trail.find((entry) => entry.screen === 'list');
-  if (listed) listed.data = result;
+  if (listed) { listed.data = result; listed.stale = false; }
   if (show) { trail = []; go('list', { data: result }, false); }
-  else if (state.screen === 'list') { state.data = result; render(); }
+  else if (state.screen === 'list') { state.data = result; state.stale = false; render(); }
 }
 
 // One Done per chore at a time. A second tap while the first is out — or on
@@ -1284,27 +1470,35 @@ async function remove(button) {
 // its own spinner.
 let saving = false;
 async function save(button) {
+  const origin = state;
   const values = state.values;
   if (saving) return;
-  if (!values.text.trim()) {
-    toast('Say what to nag about and when — e.g. trash 7pm daily.', 'error');
+  if (!values.text.trim() || values.text.trim() === values.chip) {
+    addIssue(values.chip ? 'Add a name before the time.' : 'Enter a name and time, like “Laundry 7pm daily”.');
     const input = document.getElementById('text');
     if (input) input.focus();
     return;
   }
+  addIssue();
+  const submitted = { text: values.text, scored: values.scored, assignee: values.assignee || null };
   saving = true;
+  const mine = ++seq;
   const bottom = !button && inTelegram && tg.MainButton;
   if (bottom) tgCall(() => { tg.MainButton.showProgress(false); tg.MainButton.disable(); });
   try {
-    const result = await run(button, () => api('POST', 'chores', {
-      text: values.text, scored: values.scored, assignee: values.assignee || null,
-    }));
+    const result = await run(button, () => api('POST', 'chores', submitted));
     if (!result || blockedBy(result)) return;
-    toast(result.message, result.ok ? 'success' : 'error', undoFor(result));
-    if (!result.ok) return;
-    guardClosing(false);
-    trail = [];
-    applyList(result, ++seq, true);
+    const unchanged = state === origin && submitted.text === values.text && submitted.scored === values.scored
+      && submitted.assignee === (values.assignee || null);
+    if (!result.ok) {
+      if (unchanged) { addIssue(result.message); haptic('error'); }
+      else toast(result.message, 'error');
+      return;
+    }
+    toast(result.message, 'success', undoFor(result));
+    // Keep both a different draft and newer typing in the same field.
+    await commitList(result, mine, unchanged);
+    if (!unchanged) await refreshList();
   } finally {
     saving = false;
     if (bottom) tgCall(() => { tg.MainButton.hideProgress(); tg.MainButton.enable(); });
@@ -1313,8 +1507,20 @@ async function save(button) {
 
 // ---- Start
 async function start() {
+  const local = /^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname);
+  tg = local && !window.earlyFetch ? null : await sdkReady;
+  inTelegram = Boolean(tg && tg.initData);
+  preview = local && !inTelegram && !window.earlyFetch;
+  if (!tg && !preview) {
+    window.earlyFetch = null;
+    app.replaceChildren(h('div', { class: 'empty', role: 'alert' }, 'Telegram didn’t load. Check your connection.'),
+      h('button', { class: 'primary', onclick: () => location.reload() }, 'Try again'));
+    return;
+  }
+  if (inTelegram) connectTelegram();
   render();
   if (!inTelegram && !preview) {
+    window.earlyFetch = null;
     go('blocked', { message: 'Open this from the 🐾 Chores button on the pinned board.' }, false);
     return;
   }
@@ -1333,7 +1539,6 @@ function freshen() {
   else if (state.screen === 'stats') showStats(state.view);
 }
 document.addEventListener('visibilitychange', freshen);
-if (inTelegram) tgCall(() => tg.onEvent('activated', freshen));
 
 // ---- Preview data. Only ever used at localhost, outside Telegram.
 let sample;

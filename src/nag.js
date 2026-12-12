@@ -211,11 +211,39 @@ export function deleteNag(env, firing) {
 
 // Re-send a firing's nag with the same visibility as the original, so a re-nag
 // or a /poke never quietly promotes a private chore into public view.
+function deliverNag(env, firing, html, markup, opts) {
+  return firing.nag_user_id
+    ? sendPrivate(env, nagCtx(env, firing), html, markup, opts)
+    : sendMessage(env, nagChat(firing), html, markup, opts);
+}
+
 export async function sendNag(env, firing, html, markup, opts = {}) {
-  if (firing.nag_user_id) {
-    return msgRef(await sendPrivate(env, nagCtx(env, firing), html, markup, opts));
+  return msgRef(await deliverNag(env, firing, html, markup, opts));
+}
+
+// Cron and /poke can race each other or Done. Only the winner retires the
+// previous card, and only after its replacement has a persisted reference.
+export async function replaceNag(env, f, html, markup, opts = {}) {
+  const response = await deliverNag(env, f, html, markup, opts);
+  const ref = msgRef(response);
+  if (!ref) return response?.ok === false && !response.uncertain ? 'rejected' : 'unknown';
+  const upd = await env.DB.prepare(
+    `UPDATE firings SET last_message_id = ?, last_message_ephemeral = ?, last_sticker_id = NULL
+      WHERE id = ? AND state = 'nagging' AND last_message_id IS ? AND nag_user_id IS ?
+        AND last_message_ephemeral = ? AND next_nag_at IS ? AND snoozes_used = ?
+        AND EXISTS (SELECT 1 FROM reminders WHERE id = firings.reminder_id AND paused = 0)
+        AND NOT EXISTS (SELECT 1 FROM settings WHERE chat_id = firings.chat_id AND paused_until > ?)`
+  ).bind(ref.id, Number(ref.ephemeral), f.id, f.last_message_id, f.nag_user_id ?? null,
+    Number(Boolean(f.last_message_ephemeral)), f.next_nag_at ?? null, f.snoozes_used, Date.now()).run();
+  if (!upd.meta.changes) {
+    await deleteNagRef(env, f, ref);
+    return 'superseded';
   }
-  return msgRef(await sendMessage(env, nagChat(firing), html, markup, opts));
+  await Promise.all([
+    f.last_message_id ? deleteNag(env, f) : null,
+    f.last_sticker_id ? deleteMessage(env, nagChat(f), f.last_sticker_id) : null,
+  ]);
+  return 'sent';
 }
 
 // Remove a nag message that lost its compare-and-swap after being sent.

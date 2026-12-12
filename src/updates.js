@@ -57,11 +57,14 @@ export async function enqueueUpdate(env, update) {
 export async function acceptUpdate(env, update) {
   if (!await admitted(env, update)) return 'rejected';
   const now = Date.now();
+  // A retry can arrive in the very same millisecond. Keep a unique claim
+  // in the stored JSON so older inbox rows need no schema migration.
+  const claimId = crypto.randomUUID();
   const statements = [
     env.DB.prepare(
       `INSERT INTO webhook_updates (update_id, payload, received_at, state, started_at)
        VALUES (?, ?, ?, 'processing', ?) ON CONFLICT(update_id) DO NOTHING`
-    ).bind(update.update_id, JSON.stringify(update), now, now),
+    ).bind(update.update_id, JSON.stringify({ ...update, _claimId: claimId }), now, now),
   ];
   const learn = learnsSender(env, update);
   if (learn) statements.push(rememberMemberStatement(env, updateChat(update).id, updateFrom(update), now, { gated: true }));
@@ -85,10 +88,10 @@ export async function acceptUpdate(env, update) {
     // to retry, as before. A row stamped by another delivery is a duplicate.
     console.log(`intake batch failed, checking whether it committed: ${e}`);
     const row = await env.DB.prepare(
-      'SELECT state, started_at, received_at FROM webhook_updates WHERE update_id = ?'
+      'SELECT state, payload FROM webhook_updates WHERE update_id = ?'
     ).bind(update.update_id).first();
     if (!row) throw e;
-    if (row.state === 'processing' && row.started_at === now && row.received_at === now) {
+    if (row.state === 'processing' && JSON.parse(row.payload)._claimId === claimId) {
       return { result: 'claimed', memberRecorded: learn };
     }
     return 'duplicate';

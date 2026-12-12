@@ -13,6 +13,8 @@
 // what the household first sees. Cold runs in a fresh process (empty
 // per-isolate caches); warm repeats it in the same process. D1_MS and TG_MS
 // override the assumed costs, AI_MS the Workers AI guess (default 1500).
+// RUNS=20 repeats fresh process pairs and prints median and p95 timings.
+import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { readFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
@@ -80,6 +82,7 @@ function freshDb() {
 // batch is one round trip however many statements it carries, as on D1.
 function slowD1(sql, counts) {
   const runStatement = (query, args) => {
+    counts.statements++;
     const st = sql.prepare(query);
     if (/^\s*(SELECT|WITH)\b/i.test(query) || /\bRETURNING\b/i.test(query)) {
       return { results: st.all(...args), meta: { changes: 0 } };
@@ -93,8 +96,8 @@ function slowD1(sql, counts) {
         query,
         bind: (...values) => bound(values),
         runSync: () => runStatement(query, args),
-        first: async () => { counts.d1++; trace(`D1 first  ${short(query)}`); await sleep(D1_MS); return sql.prepare(query).get(...args) || null; },
-        all: async () => { counts.d1++; trace(`D1 all    ${short(query)}`); await sleep(D1_MS); return { results: sql.prepare(query).all(...args) }; },
+        first: async () => { counts.d1++; counts.statements++; trace(`D1 first  ${short(query)}`); await sleep(D1_MS); return sql.prepare(query).get(...args) || null; },
+        all: async () => { counts.d1++; counts.statements++; trace(`D1 all    ${short(query)}`); await sleep(D1_MS); return { results: sql.prepare(query).all(...args) }; },
         run: async () => { counts.d1++; trace(`D1 run    ${short(query)}`); await sleep(D1_MS); return runStatement(query, args); },
       });
       return bound();
@@ -194,7 +197,7 @@ const SCENARIOS = {
 
 async function measure(name) {
   const scenario = SCENARIOS[name];
-  const counts = { d1: 0, tg: 0, methods: [], firstMsg: null };
+  const counts = { d1: 0, statements: 0, tg: 0, methods: [], firstMsg: null };
   const sql = freshDb();
   if (scenario.due) sql.prepare('UPDATE reminders SET next_fire_at = ? WHERE id = ?').run(Date.now() - 1000, scenario.due);
   if (scenario.renag) sql.prepare('UPDATE firings SET next_nag_at = ? WHERE id = 50').run(Date.now() - 1000);
@@ -207,24 +210,42 @@ async function measure(name) {
   stubTelegram(counts);
   const tasks = [];
   const ctx = { waitUntil: (p) => tasks.push(p) };
+  const request = scenario.cron ? null : await scenario.run();
   const t0 = realNow();
   traceStart = t0;
   let reply;
   if (scenario.cron) {
     await worker.scheduled({}, env, ctx);
-    reply = realNow() - t0;
+    reply = null;
   } else {
-    const request = await scenario.run();
     const response = await worker.fetch(request, env, ctx);
     reply = realNow() - t0;
     trace('-- reply');
-    await response.text();
+    assert(response.ok, name + ' HTTP ' + response.status);
+    const body = await response.text();
+    if (request.url.includes('/api/app/')) {
+      const data = JSON.parse(body);
+      assert.equal(data.ok, true, name + ': ' + data.message);
+      if (name === 'app-list') assert.equal(data.chores.length, 14);
+      if (name === 'app-chore') assert.equal(data.chore.id, 4);
+    }
   }
   for (let i = 0; i < tasks.length; i++) await tasks[i];
   const all = realNow() - t0;
+  if (request?.url.endsWith('/webhook')) {
+    assert.equal(sql.prepare('SELECT state FROM webhook_updates').get()?.state, 'done', name);
+  }
+  const firing = sql.prepare('SELECT * FROM firings WHERE id = 50').get();
+  if (['done-tap', 'app-done'].includes(name)) assert.equal(firing.state, 'done');
+  if (name === 'snooze-tap') assert(firing.snoozed_until > Date.now());
+  if (name === 'cron-renag') assert(firing.nag_count === 2 && firing.last_message_id !== 700);
+  if (name === 'cron-fire') assert(sql.prepare('SELECT 1 FROM firings WHERE reminder_id = 6 AND last_message_id IS NOT NULL').get());
+  if (name === 'app-pause') assert.equal(sql.prepare('SELECT paused FROM reminders WHERE id = 5').get().paused, 1);
+  if (['app-add', 'chore-cmd'].includes(name)) assert.equal(sql.prepare('SELECT COUNT(*) n FROM reminders').get().n, 15);
+  if (['app-delete', 'delete-tap'].includes(name)) assert(!sql.prepare('SELECT 1 FROM reminders WHERE id = 4').get());
   sql.close();
   const msg = counts.firstMsg == null ? null : counts.firstMsg - t0;
-  return { reply, all, msg, d1: counts.d1, tg: counts.tg, methods: counts.methods };
+  return { reply, all, msg, d1: counts.d1, statements: counts.statements, tg: counts.tg, methods: counts.methods };
 }
 
 const self = fileURLToPath(import.meta.url);
@@ -235,19 +256,31 @@ if (mode === '--one') {
   process.stdout.write(JSON.stringify({ cold, warm }));
 } else {
   const names = mode ? [mode] : Object.keys(SCENARIOS);
+  const runs = Number(process.env.RUNS || 1);
+  assert(Number.isSafeInteger(runs) && runs > 0);
   const rows = [];
   for (const name of names) {
-    const out = spawnSync(process.execPath, [self, '--one', name], { encoding: 'utf8', env: process.env });
-    if (out.status !== 0) { console.error(out.stderr); process.exit(1); }
-    const { cold, warm } = JSON.parse(out.stdout.trim().split('\n').pop());
-    rows.push({ name, label: SCENARIOS[name].label, cold, warm });
+    const samples = [];
+    for (let i = 0; i < runs; i++) {
+      const out = spawnSync(process.execPath, [self, '--one', name], { encoding: 'utf8', env: process.env });
+      if (out.status !== 0) { console.error(out.stderr); process.exit(1); }
+      samples.push(JSON.parse(out.stdout.trim().split('\n').pop()));
+    }
+    rows.push({ name, label: SCENARIOS[name].label, samples, warm: samples[0].warm });
   }
-  console.log(`D1 ${D1_MS}ms and Telegram ${TG_MS}ms per call\n`);
-  console.log('scenario                          reply cold/warm   msg cold/warm    all cold/warm    D1   TG');
-  const ms = (n) => String(n == null ? '-' : n).padStart(5);
-  for (const { label, cold, warm } of rows) {
-    console.log(`${label.padEnd(33)} ${ms(cold.reply)} /${ms(warm.reply)} ms  ${ms(cold.msg)} /${ms(warm.msg)} ms`
-      + `  ${ms(cold.all)} /${ms(warm.all)} ms  ${String(warm.d1).padStart(4)} ${String(warm.tg).padStart(4)}`);
+  console.log(`D1 ${D1_MS}ms and Telegram ${TG_MS}ms per call, ${runs} pair(s). Counts from first warm run.\n`);
+  console.log('scenario                              reply cold/warm   msg cold/warm    all cold/warm    D1  SQL   TG');
+  for (const { label, samples, warm } of rows) {
+    for (const q of runs === 1 ? [0.5] : [0.5, 0.95]) {
+      const ms = (key, metric) => {
+        const values = samples.map(s => s[key][metric]).sort((a, b) => a - b);
+        return String(values[Math.ceil(q * runs) - 1] ?? '-').padStart(5);
+      };
+      const pair = metric => `${ms('cold', metric)} /${ms('warm', metric)} ms`;
+      const tag = runs === 1 ? '' : ' p' + q * 100;
+      console.log(`${(label + tag).padEnd(37)} ${pair('reply')}  ${pair('msg')}  ${pair('all')}`
+        + [warm.d1, warm.statements, warm.tg].map(n => String(n).padStart(5)).join(''));
+    }
   }
   if (process.env.VERBOSE) for (const r of rows) console.log(r.name, r.warm.methods.join(' '));
 }

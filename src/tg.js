@@ -25,9 +25,10 @@ export async function tg(env, method, body, { timeoutMs = TELEGRAM_TIMEOUT_MS } 
       });
       // Telegram 5xx pages are HTML; degrade to {ok:false} instead of throwing.
       data = await res.json();
+      if (typeof data?.ok !== 'boolean') throw new Error('Malformed Telegram response');
     } catch (e) {
       console.log(`telegram ${method} failed: ${e}`);
-      return { ok: false, description: String(e), timedOut: isTimeout(e) };
+      return { ok: false, description: String(e), timedOut: isTimeout(e), uncertain: true };
     }
     if (data.ok) return data;
     // Rate limited: honor retry_after once (capped, to fit Worker limits).
@@ -351,7 +352,7 @@ export async function sendPrivate(env, ctx, html, replyMarkup, opts = {}) {
     return recordSentMessage(env, ctx.chatId, res,
       { receiverUserId: ctx.userId, ttlMs: opts.ttl || SENT_TTL_MS });
   }
-  if (res.timedOut) return res;
+  if (res.uncertain || res.timedOut) return res;
   console.log(`ephemeral send failed, falling back to public: ${res.description || ''}`);
   return sendMessage(env, ctx.chatId, html, replyMarkup, opts);
 }
@@ -388,14 +389,16 @@ export async function sendDocument(env, ctx, filename, content, caption, opts = 
         body: form,
         signal: AbortSignal.timeout(TELEGRAM_TIMEOUT_MS),
       });
-      return await res.json();
+      const data = await res.json();
+      if (typeof data?.ok !== 'boolean') throw new Error('Malformed Telegram response');
+      return data;
     } catch (e) {
       console.log(`telegram sendDocument failed: ${e}`);
-      return { ok: false, description: String(e), timedOut: isTimeout(e) };
+      return { ok: false, description: String(e), timedOut: isTimeout(e), uncertain: true };
     }
   };
   let res = await upload(ctx.ephemeral);
-  if (!res.ok && ctx.ephemeral && !res.timedOut) {
+  if (!res.ok && ctx.ephemeral && !res.uncertain) {
     console.log(`ephemeral document failed, falling back to public: ${res.description || ''}`);
     res = await upload(false);
   }

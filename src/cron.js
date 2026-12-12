@@ -3,7 +3,7 @@
 
 import { sendMessage, deleteMessage, editMessage, esc, mentionHtml, deleteEphemeral, okButton } from './tg.js';
 import { getTz, isScored, primeTz } from './household.js';
-import { nagButtons, nagHtml, overdueHtml, nagChat, sendNag, deleteNag, deleteNagRef, isOverdue,
+import { nagButtons, nagHtml, overdueHtml, nagChat, replaceNag, deleteNag, isOverdue,
          OVERDUE_NAG_MIN } from './nag.js';
 import { updateDashboard, deferBoards, flushBoards, checkBoardOnTop } from './dashboard.js';
 import { drawPad } from './quick.js';
@@ -264,6 +264,38 @@ async function pruneOldFirings(env, now) {
   ]);
 }
 
+// A plain date remains a consumed slot, including rows from older releases.
+// Only a preparation error or an explicit Telegram rejection opens one retry.
+// Claiming that retry consumes it atomically, even across overlapping ticks.
+async function dailyPost(env, chatId, column, day, prepare) {
+  const retry = day + '/retry';
+  const final = day + '/final';
+  const claim = await env.DB.prepare(
+    `INSERT INTO settings (chat_id, ${column}) VALUES (?, ?)
+     ON CONFLICT(chat_id) DO UPDATE SET ${column} =
+       CASE WHEN settings.${column} = ? THEN ? ELSE excluded.${column} END
+     WHERE settings.${column} IS NOT excluded.${column} AND settings.${column} IS NOT ?
+     RETURNING ${column} AS slot`
+  ).bind(chatId, day, retry, final, final).first();
+  if (!claim) return;
+  const report = (status) => console.log(`${column} chat ${chatId} ${claim.slot}: ${status}`);
+  async function failed() {
+    if (claim.slot === final) return report('failed, retry exhausted');
+    await env.DB.prepare(
+      `UPDATE settings SET ${column} = ? WHERE chat_id = ? AND ${column} = ?`
+    ).bind(retry, chatId, day).run();
+    report('failed, retry eligible this hour');
+  }
+  let post;
+  try { post = await prepare(); }
+  catch (error) { await failed(); throw error; }
+  if (!post) return report('skipped');
+  const result = await sendMessage(env, chatId, post.html, post.markup, { silent: true });
+  if (result.ok) return report('sent');
+  if (result.uncertain) return report('delivery unknown');
+  await failed();
+}
+
 // Sunday 8pm local: the cats crown the week's winner before Monday's reset.
 export async function sendWeeklyRecap(env, now, paused = null, chats = null) {
   paused ??= await pausedChats(env, now);
@@ -275,38 +307,31 @@ export async function sendWeeklyRecap(env, now, paused = null, chats = null) {
       const p = localParts(now, tz);
       if (p.wd !== 0 || p.h !== 20) continue;
       const ymd = `${p.y}-${p.mo}-${p.d}`;
-      // The WHERE on the upsert makes the once-per-day claim atomic, so
-      // overlapping cron invocations can't both send the recap.
-      const claim = await env.DB.prepare(
-        `INSERT INTO settings (chat_id, last_weekly) VALUES (?, ?)
-         ON CONFLICT(chat_id) DO UPDATE SET last_weekly = excluded.last_weekly
-         WHERE settings.last_weekly IS NOT excluded.last_weekly`
-      ).bind(chat_id, ymd).run();
-      if (!claim.meta.changes) continue;
+      await dailyPost(env, chat_id, 'last_weekly', ymd, async () => {
+        const s = await choreStats(env, chat_id, weekStart(now, tz));
+        if (!s.total && !s.expired) return null;
 
-      const s = await choreStats(env, chat_id, weekStart(now, tz));
-      if (!s.total && !s.expired) continue;
-
-      const lines = ['🏁 <b>Weekly wrap from Latte &amp; Mocha</b>'];
-      if (s.people.length) {
-        const [winner, winnerItems] = s.people[0];
-        // Level on points is a tie; the ✅ counts behind it may differ.
-        const top = s.people.filter(([who]) => s.score.get(who) === s.score.get(winner));
-        const tie = top.length > 1;
-        const streak = tie ? 0 : await winnerStreak(env, chat_id, tz, winner);
-        const bonus = bonusLine(weekStart(now, tz), now, tz, { now });
-        if (bonus) lines.push(bonus);
-        lines.push(tie
-          ? `It's a tie between ${top.map(([who]) => esc(who)).join(' and ')} at ${s.boosted ? `${s.score.get(winner)} pts` : `${winnerItems.length} ✅`} each — the cats demand a tiebreaker chore.`
-          : `🥇 ${esc(winner)} takes the week with ${tallyText(s, winner, winnerItems)}!` +
-            (streak >= 1 ? ` 🔥 ${streak + 1} weeks running!` : ''));
-        for (const [who, items] of s.people.slice(top.length)) lines.push(`• ${esc(who)}: ${tallyText(s, who, items)}`);
-      }
-      // Only rows from before 9 Nov 2026, or a chore deleted under its nag,
-      // can be expired now, so this line has all but retired.
-      if (s.expired) lines.push(`🪦 ${s.expired} expired unclaimed. The cats saw everything.`);
-      lines.push('Scores reset Monday. /stats anytime.');
-      await sendMessage(env, chat_id, lines.join('\n'), null, { silent: true });
+        const lines = ['🏁 <b>Weekly wrap from Latte &amp; Mocha</b>'];
+        if (s.people.length) {
+          const [winner, winnerItems] = s.people[0];
+          // Level on points is a tie; the ✅ counts behind it may differ.
+          const top = s.people.filter(([who]) => s.score.get(who) === s.score.get(winner));
+          const tie = top.length > 1;
+          const streak = tie ? 0 : await winnerStreak(env, chat_id, tz, winner);
+          const bonus = bonusLine(weekStart(now, tz), now, tz, { now });
+          if (bonus) lines.push(bonus);
+          lines.push(tie
+            ? `It's a tie between ${top.map(([who]) => esc(who)).join(' and ')} at ${s.boosted ? `${s.score.get(winner)} pts` : `${winnerItems.length} ✅`} each — the cats demand a tiebreaker chore.`
+            : `🥇 ${esc(winner)} takes the week with ${tallyText(s, winner, winnerItems)}!` +
+              (streak >= 1 ? ` 🔥 ${streak + 1} weeks running!` : ''));
+          for (const [who, items] of s.people.slice(top.length)) lines.push(`• ${esc(who)}: ${tallyText(s, who, items)}`);
+        }
+        // Only rows from before 9 Nov 2026, or a chore deleted under its nag,
+        // can be expired now, so this line has all but retired.
+        if (s.expired) lines.push(`🪦 ${s.expired} expired unclaimed. The cats saw everything.`);
+        lines.push('Scores reset Monday. /stats anytime.');
+        return { html: lines.join('\n') };
+      });
     } catch (e) {
       console.log(`weekly recap for chat ${chat_id} failed: ${e.stack || e}`);
     }
@@ -365,54 +390,48 @@ export async function sendDigests(env, now, paused = null, chats = null) {
       const p = localParts(now, tz);
       if (p.h !== 8) continue;
       const ymd = `${p.y}-${p.mo}-${p.d}`;
-      // Same atomic once-per-day claim as the weekly recap.
-      const claim = await env.DB.prepare(
-        `INSERT INTO settings (chat_id, last_digest) VALUES (?, ?)
-         ON CONFLICT(chat_id) DO UPDATE SET last_digest = excluded.last_digest
-         WHERE settings.last_digest IS NOT excluded.last_digest`
-      ).bind(chat_id, ymd).run();
-      if (!claim.meta.changes) continue;
+      await dailyPost(env, chat_id, 'last_digest', ymd, async () => {
+        // Once-a-day dashboard refresh keeps the pinned countdowns honest even
+        // when no chore event has touched it.
+        await updateDashboard(env, chat_id);
+        // The quick log pad too, so taps older than its week drop off it.
+        await drawPad(env, chat_id);
 
-      // Once-a-day dashboard refresh keeps the pinned countdowns honest even
-      // when no chore event has touched it.
-      await updateDashboard(env, chat_id);
-      // The quick log pad too, so taps older than its week drop off it.
-      await drawPad(env, chat_id);
-
-      // The pinned board is refreshed this same minute and already carries
-      // today's agenda, so a routine bulletin would only repeat it. The digest
-      // speaks only when something was left hanging overnight — an overdue
-      // one included, whatever its kind: nothing expires, so Done here always
-      // still counts. (Recurring firings past their 24h were left out while
-      // the same tick tombstoned them.)
-      //
-      // A chore the household parked is not "hanging": one postponed with
-      // 📅 Tomorrow (fired_at ahead of now) or snoozed to a time still to
-      // come (isHouseholdDeferred, in SQL) is due when they said, not this
-      // morning — listing it with a ✅ under the thumb is how a chore that
-      // was not even due got marked done by mistake.
-      // Re-nags run before this digest. A card delivered since 08:00 already
-      // says it, so leave that chore out. Check the persisted send, not just
-      // next_nag_at: a failed send must still get its chance in the digest,
-      // and another cron isolate must see the same decision.
-      const morning = zonedEpoch(p.y, p.mo, p.d, 8, 0, tz);
-      const nagging = await env.DB.prepare(
-        `SELECT f.id FROM firings f JOIN reminders r ON r.id = f.reminder_id
-         WHERE f.chat_id = ? AND f.state = 'nagging' AND r.paused = 0
-           AND f.fired_at < ?
-           AND NOT (f.snoozed_until IS NOT NULL AND f.next_nag_at IS NOT NULL
-                    AND f.next_nag_at = f.snoozed_until AND f.next_nag_at > ?)
-           AND NOT (f.nag_count > 0 AND EXISTS (
-             SELECT 1 FROM sent_messages s
-             WHERE s.chat_id = COALESCE(f.nag_chat_id, f.chat_id)
-               AND s.message_id = f.last_message_id
-               AND s.is_ephemeral = f.last_message_ephemeral
-               AND (s.is_ephemeral = 0 OR s.receiver_user_id = f.nag_user_id)
-               AND s.created_at >= ?))`
-      ).bind(chat_id, now, now, morning).all();
-      if (!nagging.results.length) continue;
-      const view = await digestView(env, chat_id, nagging.results.map((f) => f.id));
-      await sendMessage(env, chat_id, view.html, view.markup, { silent: true });
+        // The pinned board is refreshed this same minute and already carries
+        // today's agenda, so a routine bulletin would only repeat it. The digest
+        // speaks only when something was left hanging overnight — an overdue
+        // one included, whatever its kind: nothing expires, so Done here always
+        // still counts. (Recurring firings past their 24h were left out while
+        // the same tick tombstoned them.)
+        //
+        // A chore the household parked is not "hanging": one postponed with
+        // 📅 Tomorrow (fired_at ahead of now) or snoozed to a time still to
+        // come (isHouseholdDeferred, in SQL) is due when they said, not this
+        // morning — listing it with a ✅ under the thumb is how a chore that
+        // was not even due got marked done by mistake.
+        // Re-nags run before this digest. A card delivered since 08:00 already
+        // says it, so leave that chore out. Check the persisted send, not just
+        // next_nag_at: a failed send must still get its chance in the digest,
+        // and another cron isolate must see the same decision.
+        const morning = zonedEpoch(p.y, p.mo, p.d, 8, 0, tz);
+        const nagging = await env.DB.prepare(
+          `SELECT f.id FROM firings f JOIN reminders r ON r.id = f.reminder_id
+           WHERE f.chat_id = ? AND f.state = 'nagging' AND r.paused = 0
+             AND f.fired_at < ?
+             AND NOT (f.snoozed_until IS NOT NULL AND f.next_nag_at IS NOT NULL
+                      AND f.next_nag_at = f.snoozed_until AND f.next_nag_at > ?)
+             AND NOT (f.nag_count > 0 AND EXISTS (
+               SELECT 1 FROM sent_messages s
+               WHERE s.chat_id = COALESCE(f.nag_chat_id, f.chat_id)
+                 AND s.message_id = f.last_message_id
+                 AND s.is_ephemeral = f.last_message_ephemeral
+                 AND (s.is_ephemeral = 0 OR s.receiver_user_id = f.nag_user_id)
+                 AND s.created_at >= ?))`
+        ).bind(chat_id, now, now, morning).all();
+        if (!nagging.results.length) return null;
+        const view = await digestView(env, chat_id, nagging.results.map((f) => f.id));
+        return view;
+      });
     } catch (e) {
       console.log(`digest for chat ${chat_id} failed: ${e.stack || e}`);
     }
@@ -444,7 +463,7 @@ async function fireDueReminders(env, now, paused = null) {
 //
 // The due firings, their chores and the paused chats are one round trip; the
 // chore used to be read again for every firing. Each re-nag is then its claim,
-// the old card coming down while the new one goes up, and the new card's ids.
+// the replacement send, its conditional write and retirement of the old card.
 export async function renagPending(env, now, paused = null) {
   // Due re-nags. A NULL next_nag_at is due too: until 20 Oct 2026 an overdue
   // one-off was parked that way, and such a row simply picks the hourly nag
@@ -521,35 +540,27 @@ export async function renagPending(env, now, paused = null) {
       // The chore was read at the top of the tick, so the claim also checks it
       // is still unpaused: a /pause landing since must not be answered with a
       // fresh nag.
+      const next = deferQuietHours(now + interval * 60000, tz);
       const claim = await env.DB.prepare(
         `UPDATE firings SET nag_count = ?, next_nag_at = ? WHERE id = ? AND state = 'nagging' AND next_nag_at IS ?
-           AND EXISTS (SELECT 1 FROM reminders WHERE id = firings.reminder_id AND paused = 0)`
-      ).bind(nagCount, deferQuietHours(now + interval * 60000, tz), f.id, f.next_nag_at).run();
+           AND EXISTS (SELECT 1 FROM reminders WHERE id = firings.reminder_id AND paused = 0)
+           AND NOT EXISTS (SELECT 1 FROM settings WHERE chat_id = firings.chat_id AND paused_until > ?)`
+      ).bind(nagCount, next, f.id, f.next_nag_at, now).run();
       if (!claim.meta.changes) continue;
 
-      // One live nag per chore: the previous nag and its sticker come down
-      // while the new one goes out. Re-nags follow the first nag's home.
-      // Loudness ladder: first re-nag is silent; later ones notify again.
-      // sendNag keeps an assigned chore's re-nag as private as its first nag.
-      const [ref] = await Promise.all([
-        sendNag(env, f,
-          overdue ? overdueHtml(r, f.fired_at, tz) : nagHtml(r, nagCount, f.cat || 'both'),
-          nagButtons(f.id, isScored(f)), { silent: nagCount === 1 }),
-        f.last_message_id ? deleteNag(env, f) : null,
-        f.last_sticker_id ? deleteMessage(env, nagChat(f), f.last_sticker_id) : null,
-      ]);
-      // Bound to the message id this tick read as well as the state: a /poke
-      // re-sending in the same second is the other writer, and two
-      // unconditional writes left one of the two cards untracked with live
-      // buttons that nothing would ever clean up.
-      const upd = await env.DB.prepare(
-        `UPDATE firings SET last_message_id = ?, last_message_ephemeral = ?, last_sticker_id = NULL
-          WHERE id = ? AND state = 'nagging' AND last_message_id IS ? AND nag_user_id IS ?`
-      ).bind(ref ? ref.id : null, ref && ref.ephemeral ? 1 : 0, f.id, f.last_message_id,
-        f.nag_user_id ?? null).run();
-      // Done/expired (or the other writer) won the race while we were sending
-      // — remove the orphan nag.
-      if (!upd.meta.changes && ref) await deleteNagRef(env, f, ref);
+      const outcome = await replaceNag(env, { ...f, next_nag_at: next },
+        overdue ? overdueHtml(r, f.fired_at, tz) : nagHtml(r, nagCount, f.cat || 'both'),
+        nagButtons(f.id, isScored(f)), { silent: nagCount === 1 });
+      if (outcome === 'rejected') {
+        // A definite rejection did not escalate the nag. Retry within five
+        // minutes without clobbering a snooze, Done or another replacement.
+        const retry = deferQuietHours(now + Math.min(interval, 5) * 60000, tz);
+        await env.DB.prepare(
+          `UPDATE firings SET nag_count = ?, next_nag_at = ?
+           WHERE id = ? AND state = 'nagging' AND nag_count = ? AND next_nag_at = ?
+             AND last_message_id IS ? AND nag_user_id IS ? AND snoozes_used = ?`
+        ).bind(f.nag_count, retry, f.id, nagCount, next, f.last_message_id, f.nag_user_id ?? null, f.snoozes_used).run();
+      }
       // Self-heal: recreate the dashboard if it is missing (e.g. deleted by hand
       // or the nag predates the dashboard feature).
       await updateDashboard(env, f.chat_id);

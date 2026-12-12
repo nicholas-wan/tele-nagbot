@@ -841,23 +841,23 @@ describe('the cron, round trips per job', () => {
     expect(sends[0].body.ephemeral_message_parameters?.receiver_user_id).toBe(2);
   });
 
-  it('re-nags from one read, taking the old card down beside the new send', async () => {
+  it('re-nags from one read, retiring the old card only after saving the new one', async () => {
     const { renagPending } = await import('../src/cron.js');
     sql.exec(`UPDATE firings SET next_nag_at = ${NOW - 1000} WHERE id = 5`);
-    let open = 0;
-    let most = 0;
     const inner = globalThis.fetch;
+    const trackedAtDelete = [];
     vi.stubGlobal('fetch', vi.fn(async (url, init) => {
-      open++;
-      most = Math.max(most, open);
-      try { return await inner(url, init); } finally { open--; }
+      if (url.endsWith('/deleteMessage') && JSON.parse(init.body).message_id === 700) {
+        trackedAtDelete.push(firing().last_message_id);
+      }
+      return inner(url, init);
     }));
     ops.length = 0;
     await renagPending(env, NOW);
     expect(ops[0].kind).toBe('batch');
     expect(ops[0].sql.join('\n')).toMatch(/FROM firings WHERE[\s\S]*FROM reminders r WHERE r.id IN/);
     expect(ops.some((o) => /SELECT \* FROM reminders WHERE id = \?/.test(String(o.sql)))).toBe(false);
-    expect(most).toBeGreaterThanOrEqual(2);
+    expect(trackedAtDelete).toEqual([firing().last_message_id]);
     expect(firing().nag_count).toBe(2);
     expect(firing().last_message_id).not.toBe(700);
   });

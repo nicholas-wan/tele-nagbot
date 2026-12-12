@@ -175,10 +175,11 @@ async function snapshot(env, chatId, tz, before = []) {
 }
 
 async function snapshotFrom(env, chatId, tz, loaded) {
+  const board = await choreBoard(env, chatId, tz, loaded);
   return {
     loaded,
     before: loaded.before || [],
-    board: await choreBoard(env, chatId, tz, loaded),
+    board, names: board && choreNames(board),
     members: membersFrom(loaded.members),
   };
 }
@@ -186,7 +187,7 @@ async function snapshotFrom(env, chatId, tz, loaded) {
 function listing(snap, tz, user) {
   const { board, members } = snap;
   return {
-    chores: board ? board.rows.map((row) => summary(row, choreNames(board))) : [],
+    chores: board ? board.rows.map((row) => summary(row, snap.names)) : [],
     vacation: board && board.vacationUntil ? fmtLocal(board.vacationUntil, tz) : null,
     members, me: { id: user.id, name: senderName(user) },
   };
@@ -199,7 +200,14 @@ function listing(snap, tz, user) {
 // branch). A chore on its own has no family: [].
 function family(board, r) {
   const rows = new Map(board.rows.map((entry) => [entry.r.id, entry]));
-  const kids = (id) => board.rows.filter((entry) => entry.r.parent_id === id).sort((a, b) => a.r.id - b.r.id);
+  const children = new Map();
+  for (const entry of board.rows) {
+    const parent = entry.r.parent_id;
+    if (parent == null) continue;
+    if (!children.has(parent)) children.set(parent, []);
+    children.get(parent).push(entry);
+  }
+  for (const siblings of children.values()) siblings.sort((a, b) => a.r.id - b.r.id);
   const above = new Set();
   let root = r;
   while (root.parent_id != null && rows.has(root.parent_id) && !above.has(root.parent_id) && root.parent_id !== r.id) {
@@ -214,7 +222,7 @@ function family(board, r) {
     seen.add(entry.r.id);
     if (underSelf) below.add(entry.r.id);
     out.push({ entry, depth });
-    for (const kid of kids(entry.r.id)) walk(kid, depth + 1, underSelf || entry.r.id === r.id);
+    for (const kid of children.get(entry.r.id) || []) walk(kid, depth + 1, underSelf || entry.r.id === r.id);
   };
   walk(rows.get(root.id), 0, false);
   if (out.length < 2) return [];
@@ -241,7 +249,7 @@ function detail(snap, id, tz) {
     : r.schedule_kind === 'weekly' && sameDays(d.days, [1, 2, 3, 4, 5]) ? 'weekdays'
     : r.schedule_kind === 'weekly' && sameDays(d.days, [0, 6]) ? 'weekends' : null;
   return {
-    ...summary(row, choreNames(board)),
+    ...summary(row, snap.names),
     // Nesting: the chore this one sits under, the ones it may sit under, and
     // the whole family it belongs to.
     parentId: r.parent_id ?? null,

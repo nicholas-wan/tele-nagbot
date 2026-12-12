@@ -28,9 +28,8 @@ function b64ToBytes(b64) {
 
 // Creates the set owned by userId (the person who ran /makestickers).
 export async function createStickerSet(env, userId) {
-  // The pack's images are a large module that only /makestickers needs, so it
-  // is loaded here rather than with every isolate.
-  const { STICKERS } = await import('./stickers-data.js');
+  // A private Worker text module keeps the WebP payload out of the JS bundle.
+  const STICKERS = JSON.parse((await import('./stickers-data.txt')).default);
   const name = await stickerSetName(env);
   if (!name) return { ok: false, description: 'could not resolve bot username' };
 
