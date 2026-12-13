@@ -19,36 +19,62 @@ export function dashboardButtons(env, chatId) {
     : { text: '⚙️ Manage chores', callback_data: 'm:list' }]] };
 }
 
-// Best-guess emoji for a chore, by keyword. Falls back to a paw.
+// Best-guess emoji for a chore, by keyword, and the drawn icon that goes with
+// it on the Mini App's tile. First match wins, so the narrow subjects lead: "brush cattos teeth" is
+// about teeth, "clean robovac" about the robot, "infant care" not about a car.
+// Falls back to a pin, which has no icon.
 const CHORE_EMOJI = [
-  [/nails?|trim|groom/i, '✂️'],
-  [/vaccin|nexgard|flea|tick|deworm|jab|injection/i, '💉'],
-  [/fountain|aquarium|tank/i, '💧'],
-  [/wifi|internet|router|broadband|modem|myrepublic/i, '🌐'],
-  [/dish|plate|dishwasher|bowl|cutlery/i, '🍽️'],
-  [/poop|litter|litterbox|scoop/i, '💩'],
-  [/trash|garbage|rubbish|bin\b/i, '🗑️'],
-  [/laundry|clothes|fold|iron/i, '🧺'],
-  [/plant|water the|garden|flower/i, '🪴'],
-  [/vacuum|sweep|mop|clean|dust|scrub|wipe/i, '🧹'],
-  [/rent|pay|bill|tax|insurance/i, '💸'],
-  [/cook|dinner|lunch|breakfast|meal|oven|bake/i, '🍳'],
-  [/groceries|grocery|shop|buy|market/i, '🛒'],
-  [/feed|food|treat/i, '🍚'],
-  [/cat|latte|mocha|vet/i, '🐱'],
-  [/car|gas|fuel|tire|oil/i, '🚗'],
-  [/bed|sheet|pillow|blanket/i, '🛏️'],
-  [/gym|run|walk|exercise/i, '🏃'],
-  [/call|phone|email|message/i, '📞'],
-  [/doctor|dentist|meds|medicine|pill/i, '💊'],
+  [/tooth|teeth|dental|floss/i, '🪥', 'toothbrush'],
+  [/robo ?vac|roomba/i, '🤖', 'bot'],
+  [/infant|baby|child ?care|nursery/i, '🍼', 'baby'],
+  [/council|conservancy/i, '🏛️', 'landmark'],
+  [/passport|visa\b/i, '🛂', 'book-user'],
+  [/log ?in|sign ?in|check ?in/i, '📱', 'smartphone'],
+  [/nails?|trim|groom/i, '✂️', 'scissors'],
+  [/vaccin|nexgard|flea|tick|deworm|jab|injection/i, '💉', 'syringe'],
+  [/fountain|aquarium|tank/i, '💧', 'droplets'],
+  [/wifi|internet|router|broadband|modem|myrepublic/i, '🌐', 'wifi'],
+  [/dish|plate|dishwasher|bowl|cutlery/i, '🍽️', 'utensils'],
+  [/poop|litter|litterbox|scoop/i, '💩', 'shovel'],
+  [/trash|garbage|rubbish|bin\b/i, '🗑️', 'trash-2'],
+  [/laundry|clothes|fold|iron/i, '🧺', 'washing-machine'],
+  [/plant|water the|garden|flower/i, '🪴', 'sprout'],
+  [/vacuum|sweep|mop|clean|dust|scrub|wipe/i, '🧹', 'brush-cleaning'],
+  [/rent|pay|bill|tax|insurance/i, '💸', 'banknote'],
+  [/cook|dinner|lunch|breakfast|meal|oven|bake/i, '🍳', 'cooking-pot'],
+  [/groceries|grocery|shop|buy|market/i, '🛒', 'shopping-cart'],
+  [/feed|food|treat/i, '🍚', 'soup'],
+  [/cat|latte|mocha|vet/i, '🐱', 'cat'],
+  [/\bcars?\b|gas|fuel|tire|oil/i, '🚗', 'car'],
+  [/bed|sheet|pillow|blanket/i, '🛏️', 'bed-double'],
+  [/gym|run|walk|exercise/i, '🏃', 'dumbbell'],
+  [/call|phone|email|message/i, '📞', 'phone'],
+  [/doctor|dentist|meds|medicine|pill/i, '💊', 'pill'],
 ];
+// A chore that names a product wears that product's own mark.
+const CHORE_BRANDS = [[/neakasa/i, 'neakasa'], [/my\s?republic/i, 'myrepublic'], [/healthy\s?365/i, 'healthy365']];
+
+// A chore typed with its own leading emoji is self-labeled — no second icon.
+const selfLabeled = (text) => /^\p{Extended_Pictographic}/u.test(text);
 
 export function choreEmoji(text) {
-  // A chore typed with its own leading emoji is self-labeled — no second icon.
-  if (/^\p{Extended_Pictographic}/u.test(text)) return '';
+  if (selfLabeled(text)) return '';
   for (const [re, emoji] of CHORE_EMOJI) if (re.test(text)) return emoji;
   return '📌';
 }
+
+// The chore's icon by name: a brand's mark, else its subject's drawn icon,
+// else '' (the Mini App then shows the emoji, or the chore's initial).
+export function choreIcon(text) {
+  if (selfLabeled(text)) return '';
+  const brand = CHORE_BRANDS.find(([re]) => re.test(text));
+  if (brand) return brand[1];
+  const subject = CHORE_EMOJI.find(([re]) => re.test(text));
+  return subject ? subject[2] : '';
+}
+
+// Every icon a chore can resolve to, for the check that the page can draw each.
+export const CHORE_ICON_NAMES = [...CHORE_BRANDS.map(([, name]) => name), ...CHORE_EMOJI.map(([, , name]) => name)];
 
 // 1st, 2nd, 3rd, 4th … 11th, 12th, 13th … 21st: "on the 1 at 9am" read wrong.
 export function ordinal(n) {
@@ -220,7 +246,11 @@ export async function choreBoard(env, chatId, tz, loaded = null) {
 export async function choreListHtml(env, chatId, tz, loaded = null) {
   const board = await choreBoard(env, chatId, tz, loaded);
   if (!board) return null;
-  const lines = ['🐾 <b>Chores</b>'];
+  // The first line is what the chat's pin bar shows, so it says how things
+  // stand without opening the board.
+  const due = board.rows.filter(({ state }) => state === 'nagging' || state === 'overdue').length;
+  const standing = board.vacationUntil ? '' : due ? ` · ${due} due now` : ' · all caught up';
+  const lines = [`🐾 <b>Chores</b>${standing}`];
   if (board.vacationUntil) {
     lines.push(`✈️ All paused until ${fmtLocal(board.vacationUntil, tz)} — /resume all to wake the cats.`);
   }

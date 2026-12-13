@@ -59,6 +59,10 @@ curl.exe -X POST -H "Authorization: Bearer <ADMIN_SECRET>" https://YOUR-WORKER.w
 
 @BotFather → `/newapp` → pick the bot, upload `assets/miniapp-photo.jpg` when it asks for a 640×360 photo (Latte and Mocha, cropped from `assets/nag-bot-avatar.jpg`), skip the GIF, give the URL `https://YOUR-WORKER.workers.dev/app/` and a short name such as `chores`. Put the direct link it gives in `[vars]` as `MINI_APP_URL = "https://t.me/<bot>/chores"`, deploy, then `POST /admin?board` to redraw the button (or wait for the next chore change). The page is served from `public/` by `[assets]`; the API is `/api/app/*`.
 
+### Chore icons
+
+The bot names each chore's icon (`choreIcon` in `dashboard.js`) and the Mini App draws it in the row's tile: a brand's mark from `public/app/brands/`, or a drawn icon (Lucide, ISC; `public/app/lucide-LICENSE.txt`). To add one, give its row in `CHORE_EMOJI` a name and add that name's shape and colour to the page (`GLYPHS`, `ICON_HUES`); `test/chore-icons.test.js` fails if the page cannot draw a name. The pinned board stays on emoji: a message cannot hold an image, and Telegram draws a bot's custom emoji only when its owner has Telegram Premium.
+
 To preview the page without Telegram, serve `public/` on localhost (`python -m http.server 4191 --directory public`, open `http://localhost:4191/app/`): outside Telegram it draws sample chores and never reaches the bot.
 
 ## Admin endpoints

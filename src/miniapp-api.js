@@ -18,7 +18,7 @@ import {
   chatMemberRole, cachedRole, rememberMemberStatement, CREDIT_SEP,
 } from './household.js';
 import {
-  choreBoard, choreEmoji, describeSchedule, updateDashboard, loadBoard, boardStatements, boardFrom,
+  choreBoard, choreEmoji, choreIcon, describeSchedule, updateDashboard, loadBoard, boardStatements, boardFrom,
   deferBoards, flushBoards, later, takeRides, fmtWhen,
 } from './dashboard.js';
 import { completeNow, editorPlan, flagPlan, skipPlan, JUST_FIRED, NAG_PACES } from './manage.js';
@@ -139,7 +139,7 @@ const choreNames = (board) => new Map(board.rows.map(({ r }) => [r.id, r.text]))
 function summary({ r, state, lead, live, cadence }, names = new Map()) {
   return {
     under: r.parent_id != null ? names.get(r.parent_id) || null : null,
-    id: r.id, text: r.text, emoji: choreEmoji(r.text), state, status: lead, live,
+    id: r.id, text: r.text, emoji: choreEmoji(r.text), icon: choreIcon(r.text), state, status: lead, live,
     cadence: cadence === 'once' ? null : cadence, assignee: r.assignee_name || null,
     scored: isScored(r), rotate: Boolean(JSON.parse(r.schedule_detail).rotate), paused: Boolean(r.paused),
   };
@@ -227,7 +227,7 @@ function family(board, r) {
   walk(rows.get(root.id), 0, false);
   if (out.length < 2) return [];
   return out.map(({ entry, depth }) => ({
-    id: entry.r.id, text: entry.r.text, emoji: choreEmoji(entry.r.text), depth, status: entry.lead,
+    id: entry.r.id, text: entry.r.text, emoji: choreEmoji(entry.r.text), icon: choreIcon(entry.r.text), depth, status: entry.lead,
     rel: entry.r.id === r.id ? 'self' : above.has(entry.r.id) ? 'above' : below.has(entry.r.id) ? 'below' : 'side',
   }));
 }
@@ -484,7 +484,7 @@ const routes = [
     const recent = [...s.together, ...[...s.solo.values()].flat()]
       .sort((a, b) => b.done_at - a.done_at).slice(0, 15)
       .map((h) => ({
-        text: h.text, emoji: choreEmoji(h.text), who: String(h.done_by || '?').split(CREDIT_SEP).join(' & '),
+        text: h.text, emoji: choreEmoji(h.text), icon: choreIcon(h.text), who: String(h.done_by || '?').split(CREDIT_SEP).join(' & '),
         when: fmtShort(h.done_at, tz),
       }));
     return json({

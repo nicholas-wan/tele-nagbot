@@ -34,7 +34,8 @@ Done. Our two cats, Latte and Mocha, do the nagging.
   Done together, Snooze and Delete on every card. Replying `done`,
   `snooze 2h` or reacting 👍 works too. Quiet hours hold re-nags until 8am.
 - **One pinned board.** Every chore in urgency order, two short lines each,
-  edited in place rather than reposted.
+  edited in place rather than reposted. Its first line says how many are due,
+  so the chat's pin bar shows it.
 - **Fair shares.** Assign a chore to someone, rotate it to whoever has done it
   least, or leave it to anyone. `/chore` scores on a weekly leaderboard with
   streaks; `/remind` is the same thing without points.
@@ -235,6 +236,13 @@ test/             Vitest suites
 bench/            Latency replay
 docs/             Design notes and operations
 ```
+
+## Credits
+
+Chore icons are from [Lucide](https://lucide.dev) (ISC licence,
+`public/app/lucide-LICENSE.txt`). The Neakasa, MyRepublic and Healthy 365
+marks in `public/app/brands/` belong to their owners and only label the
+household's own chores.
 
 ## Further reading
 
