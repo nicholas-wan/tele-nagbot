@@ -44,12 +44,14 @@ it('keeps nagging an overdue one-off hourly, without a tombstone', async () => {
   expect(await choreListHtml(env, 1, 'Asia/Singapore')).toContain('⏰ overdue · nagging since yesterday 1:00 PM');
   expect(sends()).toHaveLength(1);
   expect(sends()[0].body.text).toMatch(/^⏰/);
+  const first = sends()[0].body.text;
   calls.length = 0;
   await renagPending(env, NOW + 30 * 60000);
   expect(sends()).toHaveLength(0);
   await renagPending(env, NOW + 3600000);
   expect(sends()).toHaveLength(1);
   expect(sends()[0].body.text).toMatch(/^⏰/);
+  expect(sends()[0].body.text).not.toBe(first);
   expect(firing().state).toBe('nagging');
 });
 

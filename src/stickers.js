@@ -1,5 +1,7 @@
-// Latte & Mocha sticker set: created once via /makestickers, then a random
-// sticker accompanies nags. file_ids are cached per isolate.
+import { pickNagSticker, portrait } from './sticker-moods.js';
+import { nagScene } from './nag-lines.js';
+// Latte & Mocha sticker set: created once via /makestickers, then a matching
+// sticker accompanies public nags. file_ids are cached per isolate.
 
 import { tg, recordSentMessage, RECEIPT_TTL_MS } from './tg.js';
 
@@ -222,15 +224,19 @@ export function stickerReads(env, chatId) {
   };
 }
 
-// Which cat is on a sticker, by its stable id; 'both' when untagged.
-async function stickerCat(env, uid) {
+// Fetch all identities once before filtering the pack.
+async function stickerCats(env) {
   let cats = freshTags(env);
   if (!cats) {
     const { results } = await env.DB.prepare(TAGS_SQL).all();
     primeTags(env, results);
     cats = freshTags(env);
   }
-  return cats.get(uid) || 'both';
+  return cats;
+}
+
+async function stickerCat(env, uid) {
+  return (await stickerCats(env)).get(uid) || portrait(uid)?.cat || 'both';
 }
 
 // The chat's active pack: its own, or the bot's Latte & Mocha set.
@@ -365,26 +371,25 @@ export async function listTags(env, chatId) {
   const stickers = await setStickers(env, name);
   if (!stickers) return { ok: false, description: 'could not load the active pack' };
   const tags = await tagsFor(env, stickers.map((s) => s.uid));
-  const entries = stickers.map((s, i) => ({ pos: i + 1, cat: tags.get(s.uid) ?? null, fileId: s.id, uid: s.uid }));
+  const entries = stickers.map((s, i) => ({ pos: i + 1, cat: tags.get(s.uid) ?? portrait(s.uid)?.cat ?? null, portrait: portrait(s.uid, tags.get(s.uid)), fileId: s.id, uid: s.uid }));
   return { ok: true, name, entries };
 }
 // Returns which cat is on the sent sticker plus its message id so it can be
 // cleaned up on re-nag/completion. Never throws.
-export async function sendRandomSticker(env, chatId, seed) {
+export async function sendRandomSticker(env, chatId, seed, text) {
   try {
     const name = await activeSetName(env, chatId);
     if (!name) return { cat: 'both', messageId: null };
     const stickers = await setStickers(env, name);
     if (!stickers) return { cat: 'both', messageId: null };
-    const pick = stickers[Math.abs(seed) % stickers.length];
+    const pick = pickNagSticker(stickers, await stickerCats(env), nagScene(text), seed);
+    if (!pick) return { cat: 'both', messageId: null };
     // The nag lifecycle usually deletes this itself; the sweep is the backstop
     // for any path that loses track of it. Deleting twice is harmless.
-    const [sent, cat] = await Promise.all([
-      tg(env, 'sendSticker', { chat_id: chatId, sticker: pick.id, disable_notification: true })
-        .then((res) => recordSentMessage(env, chatId, res)),
-      stickerCat(env, pick.uid),
-    ]);
-    return { cat, messageId: sent.ok ? sent.result.message_id : null };
+    const res = await tg(env, 'sendSticker', { chat_id: chatId, sticker: pick.id, disable_notification: true });
+    const sent = await recordSentMessage(env, chatId, res);
+    return sent.ok && sent.result?.message_id ? { cat: pick.cat, messageId: sent.result.message_id, cue: pick.cue }
+      : { cat: 'both', messageId: null };
   } catch (e) {
     console.log(`sendRandomSticker failed: ${e}`);
     return { cat: 'both', messageId: null };

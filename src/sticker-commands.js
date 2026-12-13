@@ -63,6 +63,11 @@ export async function cmdAutoTag(env, ctx, args = '') {
 
 const CAT_LABEL = { latte: 'Latte 🥛', mocha: 'Mocha 🍫', both: 'Latte &amp; Mocha 🐈🐈' };
 
+function stickerLabel(e) {
+  const p = e.portrait;
+  return (CAT_LABEL[e.cat] || 'untagged') + (p ? ` · ${p.expression}, ${p.activity}, ${p.mood}` : '');
+}
+
 export async function cmdTags(env, ctx, args) {
   const chatId = ctx.chatId;
   const res = await listTags(env, chatId);
@@ -75,9 +80,9 @@ export async function cmdTags(env, ctx, args) {
     // preview itself is public; the label that follows is not.
     await recordSentMessage(env, chatId, await tg(env, 'sendSticker', { chat_id: chatId, sticker: e.fileId }));
     return sendPrivate(env, ctx,
-      `☝️ Sticker ${n}: ${e.cat ? CAT_LABEL[e.cat] : 'untagged'} — change with /tagsticker ${n} latte|mocha|both`);
+      `☝️ Sticker ${n}: ${stickerLabel(e)} — change with /tagsticker ${n} latte|mocha|both`);
   }
-  const lines = res.entries.map((e) => `${e.pos}. ${e.cat ? CAT_LABEL[e.cat] : '—'}`);
+  const lines = res.entries.map((e) => `${e.pos}. ${stickerLabel(e)}`);
   await sendPrivate(env, ctx,
     `🏷️ <b>${esc(res.name)}</b> (order as shown in the pack)\n${lines.join('\n')}\n` +
     'Peek at one with /tags N · fix with /tagsticker N latte');

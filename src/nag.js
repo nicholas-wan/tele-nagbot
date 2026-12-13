@@ -75,8 +75,8 @@ export function firingCard(reminder, firing, tz, now = Date.now()) {
       firing.fired_at > now),
       snoozedButtons(firing.id, isScored(firing))];
   }
-  if (isOverdue(firing, now)) return [overdueHtml(reminder, firing.fired_at, tz), nagButtons(firing.id, isScored(firing))];
-  return [nagHtml(reminder, firing.nag_count || 0, firing.cat || 'both'), nagButtons(firing.id, isScored(firing))];
+  if (isOverdue(firing, now)) return [overdueHtml(reminder, firing.fired_at, tz, firing), nagButtons(firing.id, isScored(firing))];
+  return [nagHtml(reminder, firing.nag_count || 0, firing.cat || 'both', firing.id), nagButtons(firing.id, isScored(firing))];
 }
 
 // Keeps a reminder row for a day so a `t:` button, or an undone Done on a
@@ -138,9 +138,9 @@ const assignedLine = (reminder) => (reminder.assignee_name
   ? `\nAssigned to ${mentionHtml(reminder.assignee_name, reminder.assignee_user_id)}.`
   : '');
 
-export function nagHtml(reminder, nagCount, cat = 'both') {
+export function nagHtml(reminder, nagCount, cat = 'both', firingId, cue) {
   const head = `${titleHtml('🐱', reminder)}${nagCount > 0 ? ` — nag #${nagCount + 1}` : ''}`;
-  const line = nagLine(reminder.text, nagCount, cat);
+  const line = nagLine(reminder.text, nagCount, cat, firingId, cue);
   // The nag itself leads with the mention, so the person is pinged.
   const who = reminder.assignee_name
     ? `${mentionHtml(reminder.assignee_name, reminder.assignee_user_id)} — `
@@ -158,9 +158,9 @@ export function snoozedHtml(reminder, until, by, tz, postponed = false) {
 
 // Says since when, as the board does: "24 hours and counting" read the same
 // a week later.
-export function overdueHtml(reminder, firedAt, tz) {
+export function overdueHtml(reminder, firedAt, tz, firing = {}) {
   const since = firedAt != null && tz ? `Nagging since ${fmtSince(firedAt, tz)}` : 'Over 24 hours now';
-  return `${titleHtml('⏰', reminder)}\n${since} — the cats are still waiting.${assignedLine(reminder)}`;
+  return `${titleHtml('⏰', reminder)}\n${since}\n${nagLine(reminder.text, firing.nag_count, firing.cat, firing.id)}${assignedLine(reminder)}`;
 }
 
 // Past the 24h window: the firing stays 'nagging' and is re-nagged hourly on

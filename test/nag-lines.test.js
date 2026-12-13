@@ -1,76 +1,114 @@
 import { describe, it, expect } from 'vitest';
 import { nagLine } from '../src/nag-lines.js';
-import { nagHtml } from '../src/nag.js';
+import { nagHtml, firingCard } from '../src/nag.js';
 
 describe('nag lines follow the chore', () => {
   it.each([
-    ['clear poop', /poop/],
-    ['shake neakasa', /Neakasa shaken/],
-    ['wash neakasa', /Neakasa washed/],
-    ['add litter', /litter sorted/],
-    ['brush cattos teeth', /Teeth time/],
-    ['clean cattos ears', /Ear-cleaning/],
-    ['cut nails', /Nail-cutting/],
-    ['nexgard vaccine', /flea and tick/],
-    ['cat fountain', /fountain/],
-    ['change cat water filter', /water filter/],
-    ['change toothbrush head', /toothbrush head/],
-    ['clean robovac', /robovac/],
-    ['vacuum', /vacuum/],
-    ['bedsheets', /bedsheets/],
-    ['service aircons', /due a service/],
-    ['on all aircon', /aircons on/],
-    ['Town Council Bill', /bill paid/],
-    ['wash plates', /dishes/],
-    ['clearing dishwasher', /dishes/],
-    ['login healthy365', /Healthy 365/],
-  ])('%s', (chore, expected) => {
-    expect(nagLine(chore, 0, 'latte')).toMatch(expected);
-  });
-
-  it('quotes a chore it does not recognise', () => {
-    expect(nagLine('whitelist', 0, 'mocha')).toBe('Mrow! Mocha would like “whitelist” done 🐾');
-    expect(nagLine('to check out infant care for poppy', 0, 'latte')).toContain('“check out infant care for poppy”');
-  });
-
-  it('does not match inside other words', () => {
-    for (const chore of ['to bring uob credit card', 'buy tickets', 'carpark clearance']) {
-      expect(nagLine(chore, 0, 'latte')).toContain('“');
-    }
-  });
-
-  it('gets firmer with each re-nag, then stays on the last line', () => {
-    const lines = [0, 1, 2, 3].map((n) => nagLine('clear poop', n, 'latte'));
-    expect(new Set(lines).size).toBe(4);
-    expect(nagLine('clear poop', 9, 'latte')).toBe(lines[3]);
-  });
-
-  it('agrees with whichever cat is on the sticker', () => {
-    expect(nagLine('clear poop', 1, 'mocha')).toContain('Mocha is staring');
-    expect(nagLine('clear poop', 1, 'both')).toContain('Latte &amp; Mocha are staring');
-    expect(nagLine('service aircons', 0, 'latte')).toContain('Latte says');
-    expect(nagLine('service aircons', 0, 'both')).toContain('Latte &amp; Mocha say the');
-    expect(nagLine('clear poop', 3, 'both')).toContain('have noticed');
-  });
-
-  it('leaves no placeholder in any line, for any cat or nag', () => {
-    for (const chore of ['clear poop', 'shake neakasa', 'service aircons', 'login healthy365', 'whitelist']) {
-      for (const cat of ['latte', 'mocha', 'both', 'unknown']) {
-        for (const n of [0, 1, 2, 3]) expect(nagLine(chore, n, cat)).not.toMatch(/[{}]|undefined/);
+    ['clear poop', /poop|litter box/i],
+    ['shake neakasa', /shake/i],
+    ['wash neakasa', /wash/i],
+    ['add litter', /litter/i],
+    ['brush cattos teeth', /brush/i],
+    ['clean cattos ears', /ear/i],
+    ['trim cats’ nails', /nails|pawdicure/i],
+    ['clean cat fountain', /fountain/i],
+    ['change cat water filter', /water filter/i],
+    ['change toothbrush head', /toothbrush head/i],
+    ['clean robovac', /robovac/i],
+    ['vacuum', /vacuum/i],
+    ['change bedsheets', /sheets/i],
+    ['service aircons', /service/i],
+    ['on all aircon', /aircon/i],
+    ['pay Town Council Bill', /bill/i],
+    ['wash plates', /plates/i],
+    ['clearing dishwasher', /dishwasher/i],
+    ['login healthy365', /healthy ?365/i],
+  ])('%s stays relevant across openings and follow-ups', (text, expected) => {
+    for (let id = 1; id <= 24; id++) {
+      for (const count of [0, id]) {
+        const line = nagLine(text, count, 'latte', id);
+        expect(line).toMatch(expected);
+        expect(line).toContain('Latte');
+        expect(line).not.toMatch(/[{}]|undefined/);
       }
     }
   });
 
-  it('escapes a quoted chore and keeps it short', () => {
-    expect(nagLine('<b>x</b> & {cat}', 0, 'latte')).toContain('&lt;b&gt;x&lt;/b&gt; &amp; {cat}');
-    const long = nagLine('z'.repeat(200), 0, 'latte');
-    expect(long).toContain('…');
-    expect(long.length).toBeLessThan(90);
+  it('keeps ambiguous or unrelated tasks verbatim', () => {
+    for (const text of ['buy a toothbrush', 'whitelist', 'nexgard vaccine', 'buy tickets',
+      'rent a car', 'check Town Council Bill', 'wash litter tray', 'order water filter',
+      'bring uob credit card', 'book aircon service', 'wash plates and buy litter']) {
+      for (let n = 0; n <= 12; n++) expect(nagLine(text, n)).toContain(text);
+    }
+    expect(nagLine('to check out infant care for poppy', 0)).toContain('check out infant care for poppy');
   });
 
-  it('reaches the nag card', () => {
-    const html = nagHtml({ text: 'clear poop', scored: 1 }, 1, 'latte');
-    expect(html).toContain('Latte is staring at the litter box');
+  it('varies recurring openings and never gets stuck on a final line', () => {
+    for (const text of ['wash plates', 'whitelist']) {
+      const openings = Array.from({ length: 50 }, (_, id) => nagLine(text, 0, 'mocha', id));
+      expect(new Set(openings).size).toBeGreaterThanOrEqual(6);
+      const lines = Array.from({ length: 60 }, (_, i) => nagLine(text, i + 1, 'mocha', 8));
+      expect(new Set(lines.slice(0, 12)).size).toBe(12);
+      for (let i = 1; i < lines.length; i++) expect(lines[i]).not.toBe(lines[i - 1]);
+    }
+  });
+
+  it('escapes a quoted chore once and keeps the excerpt short', () => {
+    expect(nagLine('<b>x</b> & {cat}', 0, 'latte')).toContain('&lt;b&gt;x&lt;/b&gt; &amp; {cat}');
+    expect(nagLine('z'.repeat(200), 0)).toContain('z'.repeat(39) + '…');
+    expect(nagLine('something', 2, 'both')).toContain('Latte &amp; Mocha');
+  });
+
+  it('keeps the same wording when a card is redrawn', () => {
+    const r = { text: 'clear poop', scored: 1 };
+    const f = { id: 42, fired_at: 1000, nag_count: 1, cat: 'mocha' };
+    const [html] = firingCard(r, f, 'Asia/Singapore', 2000);
+    expect(html).toBe(nagHtml(r, 1, 'mocha', 42));
+    expect(html).toContain('Mocha');
     expect(html).toContain('nag #2');
+  });
+});
+
+describe('Latte and Mocha', () => {
+  it.each([
+    ['brush cattos teeth', /toothbrush/i],
+    ['brush Mocha’s teeth', /toothbrush/i],
+    ['cut nails', /hiding|under here/i],
+    ['trim mocha’s nails', /hiding|under here/i],
+    ['feed cats', /Latte/],
+    ['play with cattos', /turn|pounce/i],
+  ])('keeps Mocha in character for %s', (task, habit) => {
+    const openings = new Set();
+    for (let id = 1; id <= 40; id++) {
+      const line = nagLine(task, 0, 'mocha', id);
+      expect(line).toContain(task);
+      expect(line).toContain('Mocha');
+      expect(line).toMatch(habit);
+      openings.add(line);
+    }
+    expect(openings.size).toBe(3);
+  });
+
+  it('lets Latte lead play and keeps the food thief straight', () => {
+    for (let id = 1; id <= 30; id++) {
+      expect(nagLine('feed cattos', 0, 'latte', id)).toMatch(/Mocha|second bowl/);
+      expect(nagLine('play with cats', 0, 'latte', id)).toMatch(/first|lead|already started/);
+      expect(nagLine('feed cats', 0, 'both', id)).toMatch(/Latte.*Mocha|Mocha.*Latte/);
+    }
+  });
+
+  it('keeps unrelated tasks free of feeding and grooming jokes', () => {
+    for (const task of ['buy a toothbrush', 'trim Latte’s nails', 'feed Latte', 'buy cat food']) {
+      for (let id = 1; id <= 20; id++) {
+        expect(nagLine(task, 0, 'latte', id)).not.toMatch(/Mocha|bowl|hiding|clippers/);
+      }
+    }
+  });
+
+  it('keeps all twelve follow-ups distinct for every voice', () => {
+    for (const cat of ['latte', 'mocha', 'both']) {
+      const lines = Array.from({ length: 13 }, (_, n) => nagLine('feed cats', n, cat, 39));
+      expect(new Set(lines).size).toBe(13);
+    }
   });
 });

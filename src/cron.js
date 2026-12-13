@@ -549,7 +549,7 @@ export async function renagPending(env, now, paused = null) {
       if (!claim.meta.changes) continue;
 
       const outcome = await replaceNag(env, { ...f, next_nag_at: next },
-        overdue ? overdueHtml(r, f.fired_at, tz) : nagHtml(r, nagCount, f.cat || 'both'),
+        overdue ? overdueHtml(r, f.fired_at, tz, { ...f, nag_count: nagCount }) : nagHtml(r, nagCount, f.cat, f.id),
         nagButtons(f.id, isScored(f)), { silent: nagCount === 1 });
       if (outcome === 'rejected') {
         // A definite rejection did not escalate the nag. Retry within five

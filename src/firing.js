@@ -120,15 +120,15 @@ export async function fireReminder(env, r, now, tz) {
     const ctx = replyCtx(env, r.chat_id, who);
     // A sticker cannot be sent ephemerally, and a visible sticker beside an
     // invisible nag would announce the chore it is trying to keep private.
-    sent = await sendPrivate(env, ctx, nagHtml(r, 0, 'both'), nagButtons(firingId, isScored(r)));
+    sent = await sendPrivate(env, ctx, nagHtml(r, 0, 'both', firingId), nagButtons(firingId, isScored(r)));
     ref = msgRef(sent);
   }
   // A private send that timed out may well have arrived; going public then
   // could hand the group the chore its nag was keeping private. The firing
   // stays with no card, and the next re-nag sends one.
   if (!ref && !(sent && sent.timedOut)) {
-    s = await sendRandomSticker(env, r.chat_id, firingId);
-    sent = await sendMessage(env, r.chat_id, nagHtml(r, 0, s.cat), nagButtons(firingId, isScored(r)));
+    s = await sendRandomSticker(env, r.chat_id, firingId, r.text);
+    sent = await sendMessage(env, r.chat_id, nagHtml(r, 0, s.cat, firingId, s.cue), nagButtons(firingId, isScored(r)));
     ref = msgRef(sent);
   }
   await cleanup;
