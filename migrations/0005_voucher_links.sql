@@ -24,7 +24,8 @@ CREATE TABLE IF NOT EXISTS voucher_links (
   last_used_at INTEGER,
   checked_at INTEGER,
   check_error TEXT,
-  -- The smallest expiry-reminder threshold (14, 7, 1 days) already posted.
+  -- The smallest expiry-reminder threshold (90, 60, 30, 14, 7, 1 or 0 days)
+  -- already posted.
   nudged_days INTEGER,
   UNIQUE (chat_id, id_hash)
 );

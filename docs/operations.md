@@ -85,7 +85,7 @@ All `POST`, with `Authorization: Bearer <ADMIN_SECRET>`.
 
 ## Migrations
 
-- Migrations live in `migrations/`, with the resulting schema mirrored in `schema.sql`. **Run `npm run db:migrate` before any deploy that adds one** — the Worker expects the schema it ships with, and a missing `webhook_updates` table turns every webhook into a 503. `0002_nested_chores.sql` adds `reminders.parent_id`; every Done reads it, so it must be applied before the Worker that uses it. `0001_adversarial_review.sql` repairs duplicate per-chat chore numbers (preserving the first owner), enforces uniqueness, and creates the webhook inbox. `0003_hot_path_indexes.sql` adds indexes only (a chore's live firing, the cron's expiry clause, a sent message by id), so the Worker runs with or without it. `0004_quick_taps.sql` adds the quick log pad's `quick_taps` table and `settings.quick_msg_id`; `/quick` and every pad tap read them, so apply it before the Worker that uses it. `0005_voucher_links.sql` adds the `voucher_links` table (14 Dec 2026); only the voucher commands and the cron's voucher step read it. The live `nagbot-eu` has 0001 to 0004 applied (0001 on 27 Sep, 0002 on 6 Nov, 0003 on 8 Nov, 0004 on 15 Nov 2026, tracked in `d1_migrations`); 0005 is pending until the vouchers deploy.
+- Migrations live in `migrations/`, with the resulting schema mirrored in `schema.sql`. **Run `npm run db:migrate` before any deploy that adds one** — the Worker expects the schema it ships with, and a missing `webhook_updates` table turns every webhook into a 503. `0002_nested_chores.sql` adds `reminders.parent_id`; every Done reads it, so it must be applied before the Worker that uses it. `0001_adversarial_review.sql` repairs duplicate per-chat chore numbers (preserving the first owner), enforces uniqueness, and creates the webhook inbox. `0003_hot_path_indexes.sql` adds indexes only (a chore's live firing, the cron's expiry clause, a sent message by id), so the Worker runs with or without it. `0004_quick_taps.sql` adds the quick log pad's `quick_taps` table and `settings.quick_msg_id`; `/quick` and every pad tap read them, so apply it before the Worker that uses it. `0005_voucher_links.sql` adds the `voucher_links` table (14 Dec 2026); only the voucher commands and the cron's voucher step read it. `0006_voucher_review.sql` adds `voucher_links.balance_at` and `voucher_links.label`; every balance refresh writes `balance_at`, so apply it before the Worker that uses it. The live `nagbot-eu` has all six applied (0001 on 27 Sep, 0002 on 6 Nov, 0003 on 8 Nov, 0004 on 15 Nov, 0005 and 0006 on 14 Dec 2026, tracked in `d1_migrations`); nothing is pending.
 
 ## Vouchers deploy
 
@@ -97,7 +97,9 @@ curl.exe -X POST -H "Authorization: Bearer <ADMIN_SECRET>" https://YOUR-WORKER.w
 curl.exe -X POST -H "Authorization: Bearer <ADMIN_SECRET>" "https://YOUR-WORKER.workers.dev/admin?vouchers"
 ```
 
-`/setup` adds `/vouchers` and `/addcdc` to the command menu. The last call
+`/setup` adds `/vouchers` and `/addcdc` to the command menu, and asks Telegram
+for `edited_message` updates (a voucher link edited into an old group message
+is only seen once `/setup` has been run again). The last call
 checks that the Worker, placed in Europe, can reach RedeemSG. The voucher pin
 appears with the first link added; `/admin?board` keeps it, pinned under the
 board.

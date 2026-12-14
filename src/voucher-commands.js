@@ -12,6 +12,7 @@ import { drawVoucherPin } from './voucher-pin.js';
 import {
   voucherIds, wasRedacted, addLink, listLinks, refreshLinks, voucherBoard, vouchersHtml, vouchersMarkup,
   voucherPreview, removeLink, restoreLink, matchLinks, dollars, vouchersReady, LINK_MESSAGE_TTL_MS,
+  labelLink, cleanLabel, MAX_PER_MESSAGE,
 } from './vouchers.js';
 
 export const VOUCHER_COMMANDS = new Set(['addcdc', 'vouchers', 'voucher', 'cdc']);
@@ -22,6 +23,7 @@ const USAGE = '🎫 Send <code>/addcdc</code> and your voucher link from RedeemS
   + '<code>/addcdc https://voucher.redeem.gov.sg/…</code>\n'
   + 'Best in a DM with me, so the link never shows in the group.';
 const NOT_DELETED = '⚠️ <b>I couldn’t delete your message with the link.</b> Please delete it yourself: anyone with the link can spend the vouchers.';
+const NOT_DELETED_DM = '<i>I couldn’t delete your message with the link. Delete it yourself if you’d rather it didn’t stay in this chat.</i>';
 const RESEND = '🎫 That message had a voucher link I didn’t keep. Send it again, ideally in a DM with me.';
 
 // Where an answer goes. `chatId` is always the household's group.
@@ -82,9 +84,13 @@ async function show(env, place, options = {}) {
 }
 
 // Deletes the message that carried a link, before anything else. Answers
-// false when Telegram refused, so the reply can say so.
+// false when Telegram refused, so the reply can say so. In the group every
+// voucher message goes (a command is tidied like any other); in a DM only one
+// that held a link, which a bot may delete too: the link then stays nowhere
+// but the bot's own buttons, and those are swept in 15 minutes.
 async function dropLinkMessage(env, place, msg) {
-  if (place.dm || !isPublicMessage(msg)) return true;
+  if (!isPublicMessage(msg)) return true;
+  if (place.dm && !voucherIds(msg).length && !wasRedacted(msg)) return true;
   const res = await deleteMessage(env, msg.chat.id, msg.message_id);
   return Boolean(res && res.ok);
 }
@@ -94,7 +100,8 @@ async function addFrom(env, place, msg) {
   // is off.
   const deleted = await dropLinkMessage(env, place, msg);
   if (!vouchersReady(env)) return place.send(deleted ? NOT_READY : `${NOT_READY}\n${NOT_DELETED}`);
-  const ids = voucherIds(msg).slice(0, 3);
+  const found = voucherIds(msg);
+  const ids = found.slice(0, MAX_PER_MESSAGE);
   if (!ids.length) return place.send(wasRedacted(msg) ? RESEND : USAGE);
   const lines = [];
   for (const id of ids) {
@@ -106,7 +113,15 @@ async function addFrom(env, place, msg) {
       lines.push(`✅ ${res.status === 'restored' ? 'Back on the list' : 'Added'}: <b>${esc(res.row.campaign_name)}</b> · ${dollars(left)} left.`);
     }
   }
-  if (!place.dm) {
+  // The message is gone with every link it held, so the ones not taken are
+  // said out loud rather than lost.
+  const over = found.length - ids.length;
+  if (over > 0) {
+    lines.push(`✋ I take ${MAX_PER_MESSAGE} links at a time: ${over === 1 ? 'the last one wasn’t added' : `the last ${over} weren’t added`}. Send ${over === 1 ? 'it' : 'them'} again.`);
+  }
+  if (place.dm) {
+    lines.push(deleted ? '<i>I deleted your message, so the link isn’t left in this chat.</i>' : NOT_DELETED_DM);
+  } else {
     lines.push(deleted
       ? '<i>I deleted your message so the link isn’t left in the group. Next time, DM it to me.</i>'
       : NOT_DELETED);
@@ -127,7 +142,7 @@ export function pastedLink(env, place, msg) {
 }
 
 // /vouchers, /vouchers link, /vouchers refresh, /vouchers remove <name>,
-// /vouchers add <link>
+// /vouchers name <number> <name>, /vouchers add <link>
 export async function cmdVouchers(env, place, args, msg) {
   const [word, ...rest] = String(args || '').trim().split(/\s+/);
   const sub = (word || '').toLowerCase();
@@ -138,7 +153,36 @@ export async function cmdVouchers(env, place, args, msg) {
   if (sub === 'link' || sub === 'links') return show(env, place, { links: 'all' });
   if (sub === 'refresh') return show(env, place, { force: true });
   if (sub === 'remove' || sub === 'delete') return removeByName(env, place, rest.join(' '));
+  if (sub === 'name' || sub === 'rename' || sub === 'label') return nameLink(env, place, rest);
   return show(env, place);
+}
+
+// One line per link for a "which one?" answer: the command to tap, by the
+// link's number, which is the one thing two links of the same campaign and
+// name do not share.
+const whichList = (all, command, example = '') => all.map((i) =>
+  `• <code>/vouchers ${command} ${i.id}${example}</code> · ${esc(i.short)}${i.showOwner ? ` (${esc(i.owner)})` : ''}`).join('\n');
+
+// /vouchers name <number> <name>: whose link it is, in place of whoever
+// pasted it. No name puts the adder's back.
+async function nameLink(env, place, words) {
+  const tz = await getTz(env, place.chatId);
+  const board = voucherBoard(await listLinks(env, place.chatId), Date.now(), tz);
+  const all = [...board.live, ...board.done];
+  if (!all.length) return place.send('🎫 There are no voucher links to name.');
+  const [which, ...name] = words;
+  const found = /^#?\d+$/.test(which || '') ? matchLinks(board, which) : [];
+  if (found.length !== 1) {
+    return place.send('🎫 Which one? Send its number and the name, like\n'
+      + `${whichList(all, 'name', ' Mum')}\nNo name puts back who added it.`);
+  }
+  const label = cleanLabel(name.join(' '));
+  const item = found[0];
+  if (!await labelLink(env, place.chatId, item.id, label)) return place.send('🎫 That link is already gone.');
+  await drawVoucherPin(env, place.chatId);
+  return place.send(label
+    ? `🏷️ <b>${esc(item.name)}</b> now shows as <b>${esc(label)}</b>.`
+    : `🏷️ <b>${esc(item.name)}</b> has no name of its own any more.`);
 }
 
 async function removeByName(env, place, query) {
@@ -148,10 +192,8 @@ async function removeByName(env, place, query) {
   if (!all.length) return place.send('🎫 There are no voucher links to remove.');
   const found = query ? matchLinks(board, query) : [];
   if (found.length !== 1) {
-    const names = all.map((i) => `• <code>/vouchers remove ${esc(i.short.toLowerCase())}</code>`
-      + `${i.showOwner ? ` (${esc(i.owner)})` : ''}`).join('\n');
     const lead = !query ? 'Which one?' : found.length ? 'More than one matches. Which one?' : `No link matches “${esc(query)}”.`;
-    return place.send(`🎫 ${lead}\n${names}`);
+    return place.send(`🎫 ${lead}\n${whichList(all, 'remove')}`);
   }
   const item = found[0];
   if (!await removeLink(env, place.chatId, item.id)) return place.send('🎫 That link is already gone.');

@@ -11,10 +11,10 @@ import { redactVoucherLinks } from './vouchers.js';
 // asks for the link again.
 const stored = (update) => JSON.stringify(redactVoucherLinks(update));
 
-const updateChat = (update) => update.message?.chat || update.callback_query?.message?.chat
-  || update.message_reaction?.chat || update.chat_member?.chat;
-const updateFrom = (update) => update.message?.from || update.callback_query?.from
-  || update.message_reaction?.user;
+const updateChat = (update) => update.message?.chat || update.edited_message?.chat
+  || update.callback_query?.message?.chat || update.message_reaction?.chat || update.chat_member?.chat;
+const updateFrom = (update) => update.message?.from || update.edited_message?.from
+  || update.callback_query?.from || update.message_reaction?.user;
 
 // Whether this update lets the household's roster learn its sender, exactly
 // as handleUpdate would: group traffic from a person, except the updates that

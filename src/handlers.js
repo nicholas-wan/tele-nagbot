@@ -131,10 +131,12 @@ async function handleMemberDm(env, update, chat) {
 // same round trip that claimed the delivery (acceptUpdate).
 export async function handleUpdate(env, update, { memberRecorded = false } = {}) {
   const chat = (update.message && update.message.chat)
+    || (update.edited_message && update.edited_message.chat)
     || (update.callback_query && update.callback_query.message && update.callback_query.message.chat)
     || (update.message_reaction && update.message_reaction.chat)
     || (update.chat_member && update.chat_member.chat);
   const from = (update.message && update.message.from)
+    || (update.edited_message && update.edited_message.from)
     || (update.callback_query && update.callback_query.from)
     || (update.message_reaction && update.message_reaction.user)
     || (update.chat_member && update.chat_member.from);
@@ -165,6 +167,15 @@ export async function handleUpdate(env, update, { memberRecorded = false } = {})
   if (from && !from.is_bot && !memberRecorded) await rememberMember(env, chat.id, from);
   if (update.message_reaction) return handleReaction(env, update.message_reaction);
   if (update.callback_query) return handleCallback(env, update.callback_query);
+  // An edit matters for one thing only: a voucher link edited into a message
+  // already in the group is taken off it like a pasted one. Nothing else an
+  // edit says is acted on (an edited /chore is not a second chore).
+  const edited = update.edited_message;
+  if (edited) {
+    if (!hasVoucherLink(edited) && !wasRedacted(edited)) return;
+    const ctx = replyCtx(env, chat.id, edited.from && edited.from.id);
+    return pastedLink(env, groupPlace(env, ctx), edited);
+  }
 
   const msg = update.message;
   if (!msg) return;
@@ -304,7 +315,7 @@ function helpText(section = 'home', nicks = [], board = '🐾 Chores') {
     '/stats — leaderboard with This week / Last week / 6 months tabs\n' +
     '/quick — bring the quick log pad to the bottom · <code>/quick add vacuum</code> · <code>/quick remove vacuum</code>\n' +
     '/invite dentist tomorrow 3pm at Mount E — get a calendar file to add\n' +
-    '/vouchers — CDC and SG60 voucher balances and links · <code>/addcdc</code> + link adds one (best in a DM with me)\n\n' +
+    '/vouchers — CDC and SG60 voucher balances and links · <code>/addcdc</code> + link adds one (best in a DM with me) · <code>/vouchers name</code> says whose a link is\n\n' +
     'Reply to a nag with <code>done</code>, <code>done together</code>, ' +
     `<code>done with ${nicks.length ? esc(nicks[0]) : 'jane'}</code>, <code>snooze 2h</code> or <code>snooze till 9pm</code> — or react 👍.`;
   if (section === 'stickers') return '🐾 <b>Sticker tools</b>\n\n' +

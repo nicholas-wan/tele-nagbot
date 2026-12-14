@@ -56,7 +56,8 @@ Done. Our two cats, Latte and Mocha, do the nagging.
   with a button to open each link at the till. A second pin under the board
   keeps the balances in view, the Mini App has a Vouchers tab, and the group
   hears when money is about to expire: monthly from three months before,
-  then 14, 7 and 1 days before.
+  then 14, 7 and 1 days before and on the last day, in one message for
+  everything due that morning. `/vouchers name` says whose a link is.
   Links are encrypted at rest and never shown in the group.
 - **Extras.** An 8am digest of anything left overnight, a Sunday wrap,
   vacation mode (`/pause all 14`), cat stickers tagged by Workers AI, and
@@ -201,7 +202,7 @@ Schedules read the way people type them: `every mon,thu 8am`, `tue/fri`,
 | `/pause all 14`, `/resume all` | Vacation mode for up to 90 days |
 | `/poke` | Re-send every outstanding nag |
 | `/stats` | This week, last week and six months |
-| `/vouchers` | Voucher balances and links; `/vouchers link`, `/vouchers refresh`, `/vouchers remove <name>` |
+| `/vouchers` | Voucher balances and links; `/vouchers link`, `/vouchers refresh`, `/vouchers remove <name or number>`, `/vouchers name <number> <name>` |
 | `/addcdc <link>` | Track a RedeemSG voucher link (best sent in a DM with the bot) |
 | `/quick` | Bring the quick log pad to the bottom; `/quick add vacuum`, `/quick remove vacuum` change its buttons |
 | `/invite` | A calendar file for an event, with the address detected |

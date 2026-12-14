@@ -34,8 +34,9 @@ import { chatReads } from './context.js';
 import { drawVoucherPin } from './voucher-pin.js';
 import {
   addLink, refreshLinks, voucherBoard, removeLink, restoreLink, linkUrl, linkById, fetchGroup, redemptions,
-  vouchersReady, voucherIds, fmtDay, FRESH_MS,
+  vouchersReady, voucherIds, fmtDay, FRESH_MS, labelLink, cleanLabel,
 } from './vouchers.js';
+import { miniAppLink } from './miniapp-link.js';
 
 function json(body, status = 200) {
   return new Response(JSON.stringify(body), {
@@ -131,7 +132,7 @@ async function vouchersReply(env, rows, tz, { now = Date.now(), withLinks = fals
   const board = voucherBoard(rows, now, tz);
   const byId = new Map(rows.map((r) => [r.id, r]));
   const item = async (i) => ({
-    id: i.id, name: i.name, short: i.short, owner: i.showOwner ? i.owner : null, art: i.art, state: i.state,
+    id: i.id, name: i.name, short: i.short, owner: i.showOwner ? i.owner : null, label: i.label, art: i.art, state: i.state,
     heartland: i.heartland, supermarket: i.supermarket, left: i.left, total: i.total,
     daysLeft: i.daysLeft, ends: i.validEnd != null ? fmtDay(i.validEnd, tz, { year: i.state === 'expired' }) : null,
     lastUsed: i.lastUsedAt ? fmtDay(i.lastUsedAt, tz) : null, error: i.error,
@@ -145,6 +146,9 @@ async function vouchersReply(env, rows, tz, { now = Date.now(), withLinks = fals
       failing: board.errors,
       live: await Promise.all(board.live.map(item)), done: await Promise.all(board.done.map(item)),
       linksLocked: !withLinks,
+      // A locked page can open itself again for a fresh sign-in, instead of
+      // sending the person back to the chat while they stand at the till.
+      reopen: !withLinks && rows.length ? miniAppLink(env, rows[0].chat_id, 'v') : null,
     },
     ...extra,
   });
@@ -586,6 +590,15 @@ const routes = [
     const rows = await refreshLinks(env, chatId, { maxAgeMs: Infinity });
     await later(env, () => drawVoucherPin(env, chatId, { rows }));
     return vouchersReply(env, rows, tz, { withLinks: linkSession, message: 'Restored' });
+  }, { gate: 'vouchers', strict: true }],
+  // Whose link it is, in place of the name of whoever pasted it. The name is
+  // drawn on the public pin, so cleanLabel takes any link out of it.
+  ['POST', /^vouchers\/(\d+)\/label$/, async ({ env, chatId, tz, match, body, linkSession }) => {
+    const label = cleanLabel(body.label);
+    if (!await labelLink(env, chatId, match[1], label)) return json({ ok: false, message: 'That link is already gone.' });
+    const rows = await refreshLinks(env, chatId, { maxAgeMs: Infinity });
+    await later(env, () => drawVoucherPin(env, chatId, { rows }));
+    return vouchersReply(env, rows, tz, { withLinks: linkSession, message: label ? `Named ${label}` : 'Name cleared' });
   }, { gate: 'vouchers', strict: true }],
   ['GET', /^vouchers\/(\d+)\/history$/, async ({ env, chatId, tz, match }) => {
     if (!vouchersReady(env)) return json(VOUCHERS_OFF);

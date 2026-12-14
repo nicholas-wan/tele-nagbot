@@ -146,7 +146,9 @@ export default {
           // message_reaction needs the bot to be a group admin (it is, for pins).
           // chat_member is never delivered by default and has to be named here;
           // without it, someone who leaves stays on the household roster.
-          allowed_updates: ['message', 'callback_query', 'message_reaction', 'chat_member'],
+          // edited_message is asked for only so a voucher link edited into
+          // an old group message is taken off the group too (handlers.js).
+          allowed_updates: ['message', 'edited_message', 'callback_query', 'message_reaction', 'chat_member'],
         }),
       });
       const data = await res.json();

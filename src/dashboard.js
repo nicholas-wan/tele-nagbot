@@ -399,8 +399,15 @@ export async function checkBoardOnTop(env, chatId) {
   if (!chat.ok) return 'unknown';
   const top = chat.result.pinned_message ? chat.result.pinned_message.message_id : null;
   if (top === board) return 'ok';
-  // The voucher pin belongs under the board, and it stays pinned.
+  // The voucher pin belongs under the board, and it stays pinned. A board
+  // that is the newer message has only lost its pin, and pinning it again
+  // puts it back on top; an older one has to be sent again (keepBoardNewest).
   if (top && top === vouchers) {
+    if (board > vouchers) {
+      console.log(`board lost its pin in chat ${chatId} (the voucher pin is on top) — pinning it again`);
+      await pinMessage(env, chatId, board);
+      return 'fixed';
+    }
     console.log(`voucher pin is above the board in chat ${chatId} — sending the board again`);
     return await keepBoardNewest(env, chatId) ? 'fixed' : 'other';
   }

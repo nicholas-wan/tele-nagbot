@@ -9,10 +9,11 @@ import { beforeEach, afterEach, describe, it, expect, vi } from 'vitest';
 import worker from '../src/index.js';
 import { signInitData } from '../src/miniapp-auth.js';
 import { miniAppLink } from '../src/miniapp-link.js';
-import { sendVoucherReminders } from '../src/cron.js';
+import { sendVoucherReminders, runCron } from '../src/cron.js';
+import { checkBoardOnTop } from '../src/dashboard.js';
 import {
   voucherIds, redactVoucherLinks, encryptId, decryptId, hashId, summarise, voucherBoard, vouchersHtml,
-  shortName, nudgeDue, daysLeft, MAX_LINKS,
+  shortName, nudgeDue, daysLeft, MAX_LINKS, FORCE_FLOOR_MS, SETTLED_KEEP_MS,
 } from '../src/vouchers.js';
 import { d1 } from './d1.js';
 
@@ -117,6 +118,9 @@ const publicSends = () => sends().filter((c) => !c.body.ephemeral_message_parame
 const pinSends = () => sends().filter(isPin);
 const privateSends = () => sends().filter((c) => c.body.ephemeral_message_parameters || c.body.chat_id > 0);
 const everythingSaid = () => JSON.stringify(calls.filter((c) => c.method)) + logs.join('\n');
+// A Singapore wall-clock time, and the clock moved on to it.
+const sgt = (y, mo, d, h = 0, mi = 0) => Date.UTC(y, mo - 1, d, h - 8, mi);
+const later = (ms) => vi.spyOn(Date, 'now').mockReturnValue(ms);
 const tableText = () => JSON.stringify(sql.prepare('SELECT * FROM voucher_links').all());
 const inbox = () => JSON.stringify(sql.prepare('SELECT payload FROM webhook_updates').all());
 
@@ -127,6 +131,13 @@ describe('finding and redacting links', () => {
     expect(voucherIds({ text: 'my vouchers', entities: [{ type: 'text_link', offset: 3, length: 8, url: link(SG60) }] })).toEqual([SG60]);
     expect(voucherIds({ text: 'https://voucher.redeem.gov.sg/short' })).toEqual([]);
     expect(voucherIds({ text: `https://evil.example/${SG60}` })).toEqual([]);
+  });
+
+  it('finds and removes a link carried percent-encoded inside another URL', () => {
+    const wrapped = `https://www.example.com/url?q=https%3A%2F%2Fvoucher.redeem.gov.sg%2F${SG60}%3Flang%3Den-US`;
+    expect(voucherIds({ text: wrapped })).toEqual([SG60]);
+    expect(voucherIds({ text: `voucher.redeem.gov.sg%252F${JAN}` })).toEqual([JAN]);
+    expect(JSON.stringify(redactVoucherLinks({ message: { text: wrapped } }))).not.toContain(SG60);
   });
 
   it('takes every link out of a nested update, and leaves the rest', () => {
@@ -196,7 +207,7 @@ describe('balances', () => {
     expect(html.indexOf('January')).toBeLessThan(html.indexOf('June'));
   });
 
-  it('reminds monthly from three months out, then at 14, 7 and 1 days, only while money is left', () => {
+  it('reminds monthly from three months out, then at 14, 7 and 1 days and on the last day, only while money is left', () => {
     const at = (days) => ({ state: days <= 30 ? 'ending' : 'live', left: 100, daysLeft: days });
     expect(nudgeDue(at(120), null)).toBe(null);
     expect(nudgeDue(at(90), null)).toBe(90);
@@ -209,8 +220,14 @@ describe('balances', () => {
     expect(nudgeDue(at(10), 14)).toBe(null);
     expect(nudgeDue(at(7), 14)).toBe(7);
     expect(nudgeDue(at(5), null)).toBe(7);
-    expect(nudgeDue(at(0), 7)).toBe(1);
+    expect(nudgeDue(at(1), 7)).toBe(1);
+    expect(nudgeDue(at(0), 1)).toBe(0);
+    // The day before was missed: the last day still gets its one line.
+    expect(nudgeDue(at(0), 7)).toBe(0);
+    expect(nudgeDue(at(0), 0)).toBe(null);
     expect(nudgeDue({ ...at(3), left: 0 }, null)).toBe(null);
+    // A link RedeemSG no longer knows is still reminded about (with a warning).
+    expect(nudgeDue({ ...at(7), error: 'gone' }, 14)).toBe(7);
   });
 });
 
@@ -326,9 +343,86 @@ describe('/vouchers', () => {
     expect(buttons.map((b) => b.text)).toEqual(['🎫 SG60 Adults (Nicholas) · $222', '🎫 CDC Jan 2026 · $12', '▫️ CDC Jun 2026 · spent']);
   });
 
-  it('refresh asks RedeemSG again for live links only', async () => {
+  it('refresh asks RedeemSG again for live links only, and not twice within a minute', async () => {
+    // Asked about seconds ago (the add): a forced refresh leaves them alone.
+    await webhook(groupMessage('/vouchers refresh'));
+    expect(calls.filter((c) => c.redeem)).toEqual([]);
+    later(NOW + FORCE_FLOOR_MS);
     await webhook(groupMessage('/vouchers refresh'));
     expect(calls.filter((c) => c.redeem).map((c) => c.redeem.split('/').pop()).sort()).toEqual([JAN, SG60].sort());
+  });
+
+  it('five taps on the pin’s 🔄 ask RedeemSG once', async () => {
+    later(NOW + 5 * 60000);
+    for (let i = 0; i < 5; i++) {
+      await webhook({ callback_query: { id: `tap${i}`, data: 'vp', from: nick, message: { message_id: 800, chat: { id: GROUP } } } });
+    }
+    expect(calls.filter((c) => c.redeem)).toHaveLength(2); // the two live links, once each
+  });
+
+  it('retries sooner after a failed check than after a good one', async () => {
+    redeemUp = false;
+    later(NOW + 5 * 60000);
+    await webhook(groupMessage('/vouchers refresh'));
+    calls.length = 0;
+    redeemUp = true;
+    later(NOW + 5 * 60000 + 20000);
+    await webhook(groupMessage('/vouchers refresh'));
+    expect(calls.filter((c) => c.redeem)).toHaveLength(2);
+  });
+
+  it('says how old the balances are, not when it last failed to ask', async () => {
+    redeemUp = false;
+    later(NOW + 3 * 86400000);
+    await webhook(groupMessage('/vouchers'));
+    const text = privateSends().at(-1).body.text;
+    expect(text).toContain('Checked 3 days ago · couldn’t reach RedeemSG');
+    const pin = calls.filter((c) => c.method === 'editMessageText').at(-1).body.text;
+    expect(pin).toContain('Checked 14 Dec, 10:00 am · couldn’t reach RedeemSG since');
+  });
+
+  it('takes three links from one message and says the fourth was left out', async () => {
+    sql.exec('DELETE FROM voucher_links');
+    const fourth = 'TestFourthLinkDDDDDDDDDDDDDDDD';
+    await webhook(groupMessage([SG60, JAN, JUN, fourth].map(link).join(' ')));
+    expect(sql.prepare('SELECT COUNT(*) AS n FROM voucher_links').get().n).toBe(3);
+    expect(privateSends().at(-1).body.text).toContain('I take 3 links at a time: the last one wasn’t added. Send it again.');
+  });
+
+  it('/vouchers name says whose a link is, by its number, and the pin shows it', async () => {
+    await webhook(groupMessage('/vouchers name'));
+    const jan = sql.prepare('SELECT id FROM voucher_links WHERE campaign_name LIKE ?').get('%January%').id;
+    expect(privateSends().at(-1).body.text).toContain(`<code>/vouchers name ${jan} Mum</code> · CDC Jan 2026`);
+    await webhook(groupMessage(`/vouchers name ${jan}  Mum's  `));
+    expect(privateSends().at(-1).body.text).toContain('now shows as <b>Mum\'s</b>');
+    expect(sql.prepare('SELECT label FROM voucher_links WHERE id = ?').get(jan).label).toBe('Mum\'s');
+    const pin = calls.filter((c) => c.method === 'editMessageText').at(-1).body.text;
+    expect(pin).toContain('<b>CDC Jan 2026</b> · Mum\'s: <b>$12</b>');
+    // No name puts back the adder's, which a lone CDC link does not show.
+    await webhook(groupMessage(`/vouchers name ${jan}`));
+    expect(sql.prepare('SELECT label FROM voucher_links WHERE id = ?').get(jan).label).toBe(null);
+  });
+
+  it('never keeps a link typed as a name', async () => {
+    const jan = sql.prepare('SELECT id FROM voucher_links WHERE campaign_name LIKE ?').get('%January%').id;
+    const { labelLink } = await import('../src/vouchers.js');
+    await labelLink(env, GROUP, jan, `voucher.redeem.gov.sg/${SG60}`);
+    expect(tableText()).not.toContain(SG60);
+  });
+
+  it('removes one of two identical links by its number', async () => {
+    // The same campaign twice, both pasted by one person: names cannot tell them apart.
+    sql.prepare('UPDATE voucher_links SET campaign_name = ?, campaign_prefix = NULL WHERE campaign_name LIKE ?')
+      .run('CDC Vouchers 2026 (January)', '%SG60%');
+    await webhook(groupMessage('/vouchers remove jan'));
+    const text = privateSends().at(-1).body.text;
+    expect(text).toContain('More than one matches');
+    const [first, second] = [...text.matchAll(/\/vouchers remove (\d+)/g)].map((m) => Number(m[1]));
+    expect(second).toBeTruthy();
+    await webhook(groupMessage(`/vouchers remove ${second}`));
+    expect(privateSends().at(-1).body.text).toContain('Removed');
+    expect(sql.prepare('SELECT removed_at FROM voucher_links WHERE id = ?').get(second).removed_at).toBeTruthy();
+    expect(sql.prepare('SELECT removed_at FROM voucher_links WHERE id = ?').get(first).removed_at).toBe(null);
   });
 
   it('remove takes a link off, and Undo brings it back within the day', async () => {
@@ -346,6 +440,17 @@ describe('/vouchers', () => {
     sql.prepare('UPDATE voucher_links SET removed_at = ? WHERE removed_at IS NOT NULL').run(NOW - 2 * 86400000);
     const { purgeStatement } = await import('../src/vouchers.js');
     await purgeStatement(env).run();
+    expect(sql.prepare('SELECT COUNT(*) AS n FROM voucher_links').get().n).toBe(2);
+  });
+
+  it('the cron purges a removed link with no expired draft or deleted chore to ride on', async () => {
+    await webhook(groupMessage('/vouchers remove jun'));
+    expect(sql.prepare('SELECT COUNT(*) AS n FROM drafts').get().n + sql.prepare('SELECT COUNT(*) AS n FROM trash').get().n).toBe(0);
+    later(NOW + 86400000 - 60000);
+    await runCron(env);
+    expect(sql.prepare('SELECT COUNT(*) AS n FROM voucher_links').get().n).toBe(3); // still inside the Undo day
+    later(NOW + 86400000 + 60000);
+    await runCron(env);
     expect(sql.prepare('SELECT COUNT(*) AS n FROM voucher_links').get().n).toBe(2);
   });
 });
@@ -408,8 +513,24 @@ describe('the pinned voucher message', () => {
     calls.length = 0;
     await webhook({ callback_query: { id: 'cb', data: 'vp', from: { id: 3, first_name: 'Yx' },
       message: { message_id: pinId, chat: { id: GROUP } } } });
+    expect(calls.filter((c) => c.redeem)).toHaveLength(0); // asked a moment ago, by the add
+    later(NOW + FORCE_FLOOR_MS);
+    await webhook({ callback_query: { id: 'cb2', data: 'vp', from: { id: 3, first_name: 'Yx' },
+      message: { message_id: pinId, chat: { id: GROUP } } } });
     expect(calls.filter((c) => c.redeem)).toHaveLength(1);
     expect(calls.some((c) => c.method === 'editMessageText' && c.body.message_id === pinId)).toBe(true);
+  });
+
+  it('a board that only lost its pin is pinned again, over the voucher pin', async () => {
+    // The usual order: the board (900) is the newer message, the voucher pin (800) under it.
+    sql.exec(`UPDATE settings SET dashboard_msg_id = 900, voucher_msg_id = 800 WHERE chat_id = ${GROUP}`);
+    const original = globalThis.fetch;
+    vi.stubGlobal('fetch', vi.fn(async (url, init) => (String(url).endsWith('/getChat')
+      ? new Response(JSON.stringify({ ok: true, result: { pinned_message: { message_id: 800 } } })) : original(url, init))));
+    expect(await checkBoardOnTop(env, GROUP)).toBe('fixed');
+    expect(pins()).toEqual([900]);
+    expect(boardId()).toBe(900);
+    expect(calls.some((c) => c.method === 'unpinChatMessage')).toBe(false);
   });
 
   it('never sits above the chore board', async () => {
@@ -427,12 +548,19 @@ describe('the pinned voucher message', () => {
 });
 
 describe('in a DM', () => {
-  it('adds a pasted link for the sender’s household, with nothing to delete', async () => {
+  it('adds a pasted link for the sender’s household, and deletes the message that held it', async () => {
     await webhook(dmMessage(link(SG60)));
-    expect(calls.some((c) => c.method === 'deleteMessage')).toBe(false);
+    const deleteAt = calls.findIndex((c) => c.method === 'deleteMessage' && c.body.chat_id === 2 && c.body.message_id === 9);
+    expect(deleteAt).toBeGreaterThanOrEqual(0);
+    expect(deleteAt).toBeLessThan(calls.findIndex((c) => c.redeem));
     const reply = privateSends().at(-1).body;
     expect(reply.chat_id).toBe(2);
     expect(reply.text).toContain('Added: <b>SG60 Vouchers (Adults)</b>');
+    expect(reply.text).toContain('I deleted your message, so the link isn’t left in this chat');
+    // A command with no link in it is the person's own to keep.
+    calls.length = 0;
+    await webhook(dmMessage('/vouchers'));
+    expect(calls.some((c) => c.method === 'deleteMessage')).toBe(false);
     expect(sql.prepare('SELECT chat_id FROM voucher_links').get().chat_id).toBe(GROUP);
     expect(inbox()).not.toContain(SG60);
   });
@@ -477,6 +605,114 @@ describe('the 9am reminder', () => {
     expect(publicSends().map((c) => c.body.text.match(/ends (.*?) \(/)[1])).toEqual([
       'in about 3 months', 'in about 2 months', 'in about a month', 'in 14 days', 'in 7 days']);
     expect(JSON.stringify(publicSends())).not.toContain(SG60);
+  });
+
+  it('puts links that are due on the same morning in one message', async () => {
+    await webhook(dmMessage(`/addcdc ${link(SG60)}`));
+    await webhook(dmMessage(`/addcdc ${link(JAN)}`));
+    calls.length = 0;
+    await sendVoucherReminders(env, sgt(2026, 12, 17, 9, 1));
+    expect(publicSends()).toHaveLength(1);
+    const text = publicSends()[0].body.text;
+    expect(text).toContain('⏳ <b>Vouchers ending soon</b>');
+    expect(text).toContain('• <b>SG60 Vouchers (Adults)</b> · Nicholas: <b>$222</b> left (Heartland $52 · Supermarket $170), ends in 14 days (31 Dec).');
+    expect(text).toContain('• <b>CDC Vouchers 2026 (January)</b>: <b>$12</b> left (Heartland $12), ends in 14 days (31 Dec).');
+    expect(text).toContain('/vouchers has the links.');
+    // The next minute, and a second isolate, say nothing more.
+    await sendVoucherReminders(env, sgt(2026, 12, 17, 9, 2));
+    expect(publicSends()).toHaveLength(1);
+  });
+
+  it('reminds the day before and again on the last day', async () => {
+    await webhook(dmMessage(`/addcdc ${link(JAN)}`));
+    calls.length = 0;
+    await sendVoucherReminders(env, sgt(2026, 12, 30, 9, 0));
+    await sendVoucherReminders(env, sgt(2026, 12, 31, 9, 0));
+    expect(publicSends().map((c) => c.body.text.match(/, ([^,]*)\.\n/)[1])).toEqual(['ends tomorrow', 'today is the last day']);
+    // Expired: nothing more.
+    await sendVoucherReminders(env, sgt(2027, 1, 1, 9, 0));
+    expect(publicSends()).toHaveLength(2);
+  });
+
+  it('waits for RedeemSG within the window rather than remind on an old balance', async () => {
+    await webhook(dmMessage(`/addcdc ${link(JAN)}`));
+    calls.length = 0;
+    redeemUp = false;
+    await sendVoucherReminders(env, sgt(2026, 12, 17, 9, 0));
+    expect(calls.filter((c) => c.redeem)).toHaveLength(1);
+    expect(publicSends()).toEqual([]);
+    // RedeemSG is back a minute later: asked again, and the reminder goes out plain.
+    redeemUp = true;
+    await sendVoucherReminders(env, sgt(2026, 12, 17, 9, 1));
+    expect(calls.filter((c) => c.redeem)).toHaveLength(2);
+    expect(publicSends()).toHaveLength(1);
+    expect(publicSends()[0].body.text).not.toContain('Balance as of');
+  });
+
+  it('on the window’s last tick, says it anyway with the date the balance is from', async () => {
+    await webhook(dmMessage(`/addcdc ${link(JAN)}`));
+    calls.length = 0;
+    redeemUp = false;
+    for (let mi = 0; mi < 4; mi++) await sendVoucherReminders(env, sgt(2026, 12, 17, 9, mi));
+    expect(publicSends()).toEqual([]);
+    await sendVoucherReminders(env, sgt(2026, 12, 17, 9, 4));
+    expect(publicSends()).toHaveLength(1);
+    expect(publicSends()[0].body.text).toContain('<i>Balance as of 14 Dec: I couldn’t reach RedeemSG this morning.</i>');
+    expect(calls.filter((c) => c.redeem)).toHaveLength(5);
+  });
+
+  it('still reminds about a link RedeemSG no longer knows, with a warning', async () => {
+    await webhook(dmMessage(`/addcdc ${link(JAN)}`));
+    calls.length = 0;
+    const known = GROUPS[JAN];
+    delete GROUPS[JAN];
+    try {
+      await sendVoucherReminders(env, sgt(2026, 12, 17, 9, 4));
+    } finally {
+      GROUPS[JAN] = known;
+    }
+    expect(publicSends()).toHaveLength(1);
+    expect(publicSends()[0].body.text).toContain('⚠️ RedeemSG no longer knows this link (balance as of 14 Dec)');
+  });
+
+  it('retires links spent or expired a month ago, and the pin with the last of them', async () => {
+    await webhook(dmMessage(`/addcdc ${link(JUN)}`)); // all spent, last used 2 Jun 2026
+    const pinId = sql.prepare(`SELECT voucher_msg_id FROM settings WHERE chat_id = ${GROUP}`).get().voucher_msg_id;
+    expect(pinId).toBeTruthy();
+    calls.length = 0;
+    await sendVoucherReminders(env, sgt(2026, 12, 15, 9, 0));
+    expect(sql.prepare('SELECT removed_at FROM voucher_links').get().removed_at).toBe(sgt(2026, 12, 15, 9, 0));
+    expect(calls.some((c) => c.method === 'deleteMessage' && c.body.message_id === pinId)).toBe(true);
+    expect(publicSends()).toEqual([]);
+  });
+
+  it('keeps a link that was spent or expired only lately', async () => {
+    await webhook(dmMessage(`/addcdc ${link(JAN)}`));
+    sql.prepare('UPDATE voucher_links SET heartland_left = 0, supermarket_left = 0, last_used_at = ?').run(NOW);
+    expect(NOW + SETTLED_KEEP_MS).toBeGreaterThan(sgt(2027, 1, 13, 9, 0));
+    await sendVoucherReminders(env, sgt(2027, 1, 13, 9, 0));
+    expect(sql.prepare('SELECT removed_at FROM voucher_links').get().removed_at).toBe(null);
+    await sendVoucherReminders(env, sgt(2027, 1, 14, 9, 0));
+    expect(sql.prepare('SELECT removed_at FROM voucher_links').get().removed_at).toBeTruthy();
+  });
+});
+
+describe('a link edited into a group message', () => {
+  const edited = (text) => ({ edited_message: { message_id: 41, chat: { id: GROUP, type: 'supergroup' }, from: nick, text, edit_date: 1 } });
+
+  it('is taken off the group and added, like a pasted one', async () => {
+    await webhook(edited(`see ${link(JAN)}`));
+    expect(calls.some((c) => c.method === 'deleteMessage' && c.body.message_id === 41)).toBe(true);
+    expect(sql.prepare('SELECT COUNT(*) AS n FROM voucher_links').get().n).toBe(1);
+    expect(publicSends()).toEqual([]);
+    expect(inbox()).not.toContain(JAN);
+  });
+
+  it('does nothing else: an edited /chore is not a second chore', async () => {
+    await webhook(edited('/chore trash 7pm daily'));
+    expect(sql.prepare('SELECT COUNT(*) AS n FROM reminders').get().n).toBe(0);
+    expect(sends()).toEqual([]);
+    expect(calls.some((c) => c.method === 'deleteMessage')).toBe(false);
   });
 });
 
@@ -550,5 +786,24 @@ describe('the Mini App', () => {
     expect(removed.undo).toEqual({ kind: 'voucher', id });
     const back = await call(`vouchers/${id}/restore`, {});
     expect(back.vouchers.live).toHaveLength(1);
+  });
+
+  it('names a link, and takes the name away again', async () => {
+    const added = await call('vouchers', { link: link(JAN) });
+    const id = added.vouchers.live[0].id;
+    expect(added.vouchers.live[0]).toMatchObject({ owner: null, label: null });
+    const named = await call(`vouchers/${id}/label`, { label: '  Mum  ' });
+    expect(named.vouchers.live[0]).toMatchObject({ owner: 'Mum', label: 'Mum' });
+    expect(named.message).toBe('Named Mum');
+    const cleared = await call(`vouchers/${id}/label`, { label: '' });
+    expect(cleared.vouchers.live[0]).toMatchObject({ owner: null, label: null });
+  });
+
+  it('gives a locked page its own link to open afresh, and an unlocked one none', async () => {
+    await call('vouchers', { link: link(JAN) });
+    const locked = await call('vouchers', null, { age: 2 * 3600000 });
+    expect(locked.vouchers.reopen).toBe('https://t.me/NagBot/chores?startapp=g-100123_v&mode=compact');
+    const fresh = await call('vouchers', null);
+    expect(fresh.vouchers.reopen).toBe(null);
   });
 });

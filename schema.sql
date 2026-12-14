@@ -179,9 +179,12 @@ CREATE TABLE IF NOT EXISTS voucher_links (
   supermarket_total INTEGER NOT NULL DEFAULT 0,
   denoms TEXT,
   last_used_at INTEGER,
-  checked_at INTEGER,
+  checked_at INTEGER,                   -- when RedeemSG was last asked (a failed ask too)
   check_error TEXT,
-  -- The smallest expiry-reminder threshold (14, 7, 1 days) already posted.
+  -- The smallest expiry-reminder threshold (90, 60, 30, 14, 7, 1 or 0 days)
+  -- already posted.
   nudged_days INTEGER,
+  balance_at INTEGER,                   -- when RedeemSG last answered: the balances' age (0006_voucher_review.sql)
+  label TEXT,                           -- whose link it is, in place of the adder's name (0006_voucher_review.sql)
   UNIQUE (chat_id, id_hash)
 );

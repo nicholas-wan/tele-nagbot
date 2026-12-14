@@ -27,19 +27,34 @@ const DAY = 86400000;
 export const MAX_LINKS = 12;
 // Balances older than this are fetched again when someone looks.
 export const FRESH_MS = 10 * 60 * 1000;
+// Even a forced refresh (🔄, /vouchers refresh, the Mini App) leaves a link
+// alone this long after it was last asked about: RedeemSG's endpoint is
+// undocumented, and five taps on the pin once made ten calls. Shorter after a
+// failure, so Retry means something.
+export const FORCE_FLOOR_MS = 60 * 1000;
+export const FAILED_FLOOR_MS = 15 * 1000;
+// Links taken from one message; the rest are named in the reply.
+export const MAX_PER_MESSAGE = 3;
+// A link with nothing left to do (all spent, or expired) leaves the list by
+// itself this long after: it stayed struck through on the pin for good.
+export const SETTLED_KEEP_MS = 30 * 86400000;
 // Messages carrying link buttons are tidied away quickly.
 export const LINK_MESSAGE_TTL_MS = 15 * 60 * 1000;
 // Expiry reminders: days before the last day, while money is left. Monthly
-// from three months out (asked for 14 Dec 2026), then closer together.
-export const NUDGE_DAYS = [90, 60, 30, 14, 7, 1];
+// from three months out (asked for 14 Dec 2026), then closer together, and
+// once more on the last day itself.
+export const NUDGE_DAYS = [90, 60, 30, 14, 7, 1, 0];
 export const REDACTED = '[link removed]';
 
 // ---------------------------------------------------------------------------
 // Finding links in text
 
 // The id after the host, however the link was pasted (with or without
-// https://, any query string).
-const LINK_IN_TEXT = /(?:https?:\/\/)?voucher\.redeem\.gov\.sg\/([A-Za-z0-9]{20,40})(?![A-Za-z0-9])\S*/gi;
+// https://, any query string), or carried inside another URL with its slash
+// percent-encoded (a redirect link: "…?q=https%3A%2F%2Fvoucher…%2F<id>").
+const SLASH = '(?:\\/|%(?:25)*2F)';
+const LINK_IN_TEXT = new RegExp(
+  `(?:https?:\\/\\/)?voucher\\.redeem\\.gov\\.sg${SLASH}([A-Za-z0-9]{20,40})(?![A-Za-z0-9])\\S*`, 'gi');
 
 // Every voucher id in a message: in its text or caption, and in a text_link
 // entity, whose URL is not part of the text at all.
@@ -62,7 +77,7 @@ export const hasVoucherLink = (msg) => voucherIds(msg).length > 0;
 // Any voucher link anywhere in a value, replaced: what the inbox stores of an
 // update. Strings are matched loosely (any id length), so a truncated or
 // odd-looking link is removed too.
-const LOOSE = /voucher\.redeem\.gov\.sg\/[A-Za-z0-9]+/gi;
+const LOOSE = new RegExp(`voucher\\.redeem\\.gov\\.sg${SLASH}[A-Za-z0-9]+`, 'gi');
 export function redactVoucherLinks(value) {
   // replace(), not test(): a /g regex's test() carries lastIndex between calls.
   if (typeof value === 'string') return value.replace(LOOSE, `${VOUCHER_HOST}/${REDACTED}`);
@@ -237,10 +252,12 @@ export async function fetchGroup(id, { timeoutMs = 5000 } = {}) {
 
 const SNAPSHOT_COLUMNS = `campaign_name = ?, campaign_prefix = ?, valid_start = ?, valid_end = ?,
   heartland_left = ?, heartland_total = ?, supermarket_left = ?, supermarket_total = ?,
-  denoms = ?, last_used_at = ?, checked_at = ?, check_error = NULL`;
+  denoms = ?, last_used_at = ?, checked_at = ?, balance_at = ?, check_error = NULL`;
+// checked_at is when RedeemSG was last asked; balance_at when it last
+// answered, which is how old the balances really are.
 const snapshotValues = (s, now) => [s.campaignName, s.prefix, s.validStart, s.validEnd,
   s.heartlandLeft, s.heartlandTotal, s.supermarketLeft, s.supermarketTotal,
-  JSON.stringify(s.denoms), s.lastUsedAt, now];
+  JSON.stringify(s.denoms), s.lastUsedAt, now, now];
 
 export async function listLinks(env, chatId) {
   const { results } = await env.DB.prepare(
@@ -288,10 +305,10 @@ export async function addLink(env, chatId, from, id, now = Date.now()) {
   const res = await env.DB.prepare(
     `INSERT INTO voucher_links (chat_id, id_hash, id_enc, added_by, owner_name, added_at,
        campaign_name, campaign_prefix, valid_start, valid_end, heartland_left, heartland_total,
-       supermarket_left, supermarket_total, denoms, last_used_at, checked_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       supermarket_left, supermarket_total, denoms, last_used_at, checked_at, balance_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT (chat_id, id_hash) DO NOTHING`
-  ).bind(chatId, hash, sealed, from && from.id || null, ownerOf(from), now, ...snapshotValues(s, now).slice(0, 11)).run();
+  ).bind(chatId, hash, sealed, from && from.id || null, ownerOf(from), now, ...snapshotValues(s, now)).run();
   if (!res.meta.changes) {
     const row = await env.DB.prepare('SELECT * FROM voucher_links WHERE chat_id = ? AND id_hash = ?').bind(chatId, hash).first();
     return { ok: true, status: 'already', row };
@@ -305,12 +322,20 @@ export const isSettled = (row, now = Date.now()) =>
   || (row.valid_end != null && now > row.valid_end);
 
 // Fetches again whatever is older than maxAgeMs (all live links with
-// force), in parallel. Settled links are never fetched again. Answers the
-// rows as they now stand.
-export async function refreshLinks(env, chatId, { maxAgeMs = FRESH_MS, force = false, now = Date.now(), rows = null } = {}) {
+// force, bar the ones asked about a moment ago: FORCE_FLOOR_MS), in parallel.
+// `retryErrors` also takes every link whose last check failed, whenever that
+// was (the 9am reminder's window). Settled links are never fetched again.
+// Answers the rows as they now stand.
+export async function refreshLinks(env, chatId, { maxAgeMs = FRESH_MS, force = false, retryErrors = false, now = Date.now(), rows = null } = {}) {
   rows = rows || await listLinks(env, chatId);
   if (!vouchersReady(env)) return rows;
-  const stale = rows.filter((r) => !isSettled(r, now) && (force || r.checked_at == null || now - r.checked_at > maxAgeMs));
+  const due = (r) => {
+    if (isSettled(r, now)) return false;
+    if (r.checked_at == null || (retryErrors && r.check_error)) return true;
+    const age = now - r.checked_at;
+    return force ? age >= (r.check_error ? FAILED_FLOOR_MS : FORCE_FLOOR_MS) : age > maxAgeMs;
+  };
+  const stale = rows.filter(due);
   if (!stale.length) return rows;
   await Promise.all(stale.map(async (row) => {
     let id;
@@ -339,7 +364,7 @@ export async function refreshLinks(env, chatId, { maxAgeMs = FRESH_MS, force = f
       heartland_left: got.summary.heartlandLeft, heartland_total: got.summary.heartlandTotal,
       supermarket_left: got.summary.supermarketLeft, supermarket_total: got.summary.supermarketTotal,
       denoms: JSON.stringify(got.summary.denoms), last_used_at: got.summary.lastUsedAt,
-      checked_at: now, check_error: null,
+      checked_at: now, balance_at: now, check_error: null,
     });
   }));
   return rows;
@@ -358,6 +383,32 @@ export async function restoreLink(env, chatId, id, now = Date.now()) {
     'UPDATE voucher_links SET removed_at = NULL WHERE id = ? AND chat_id = ? AND removed_at > ?'
   ).bind(Number(id), chatId, now - DAY).run();
   return res.meta.changes > 0;
+}
+
+// A name for a link, in place of whoever pasted it ("Yx", "Mum's"): the
+// adder's first name says nothing when one person adds everyone's links.
+// An empty name goes back to the adder's.
+export const LABEL_MAX = 24;
+// It is drawn on the public pin, so a link typed as a name is taken out.
+export const cleanLabel = (text) => redactVoucherLinks(String(text || '')).replace(/\s+/g, ' ').trim().slice(0, LABEL_MAX);
+export async function labelLink(env, chatId, id, label) {
+  const res = await env.DB.prepare(
+    'UPDATE voucher_links SET label = ? WHERE id = ? AND chat_id = ? AND removed_at IS NULL'
+  ).bind(cleanLabel(label) || null, Number(id), chatId).run();
+  return res.meta.changes > 0;
+}
+
+// Links with nothing left to do for SETTLED_KEEP_MS: expired that long ago,
+// or all spent and last used that long ago. Removed like any other (a day
+// for Undo by adding it again, then purged).
+export async function retireSettled(env, chatId, now = Date.now()) {
+  const cutoff = now - SETTLED_KEEP_MS;
+  const res = await env.DB.prepare(
+    `UPDATE voucher_links SET removed_at = ? WHERE chat_id = ? AND removed_at IS NULL AND (
+       (valid_end IS NOT NULL AND valid_end < ?)
+       OR (heartland_left + supermarket_left = 0 AND COALESCE(last_used_at, balance_at, checked_at, added_at) < ?))`
+  ).bind(now, chatId, cutoff, cutoff).run();
+  return res.meta.changes;
 }
 
 export function purgeStatement(env, now = Date.now()) {
@@ -427,18 +478,22 @@ export function voucherBoard(rows, now, tz) {
     const days = expired ? null : daysLeft(r.valid_end, now, tz);
     const state = expired ? 'expired' : left === 0 ? 'spent' : days != null && days <= ENDING_DAYS ? 'ending' : 'live';
     return {
-      id: r.id, name: r.campaign_name || 'Vouchers', short: shortName(r.campaign_name), owner: r.owner_name || null,
+      id: r.id, name: r.campaign_name || 'Vouchers', short: shortName(r.campaign_name),
+      // A given name wins over the adder's, and is always shown.
+      owner: r.label || r.owner_name || null, label: r.label || null,
       art: String(r.campaign_prefix || '').toUpperCase() === 'SG60' ? 'sg60' : 'cdc',
       perPerson: String(r.campaign_prefix || '').toUpperCase() === 'SG60',
       heartland, supermarket, left, total, validEnd: r.valid_end, daysLeft: days, state,
       checkedAt: r.checked_at, error: r.check_error || null, lastUsedAt: r.last_used_at || null,
+      // How old the balances are: the last answer, not the last (failed) ask.
+      balanceAt: r.balance_at != null ? r.balance_at : (r.check_error ? null : r.checked_at),
     };
   });
   // The owner is worth naming when the same campaign is on the list twice, or
   // the campaign is per person (SG60 is one per adult).
   const seen = new Map();
   for (const i of items) seen.set(i.name, (seen.get(i.name) || 0) + 1);
-  for (const i of items) i.showOwner = Boolean(i.owner) && (i.perPerson || seen.get(i.name) > 1);
+  for (const i of items) i.showOwner = Boolean(i.owner) && (Boolean(i.label) || i.perPerson || seen.get(i.name) > 1);
   const live = items.filter((i) => i.state === 'live' || i.state === 'ending')
     .sort((a, b) => (a.validEnd ?? Infinity) - (b.validEnd ?? Infinity) || b.left - a.left);
   const done = items.filter((i) => i.state === 'spent' || i.state === 'expired')
@@ -448,7 +503,7 @@ export function voucherBoard(rows, now, tz) {
   const ending = soonest ? live.filter((i) => i.state === 'ending' && i.daysLeft === soonest.daysLeft) : [];
   // Settled links are never checked again, so only live ones say how fresh
   // the balances are.
-  const checked = live.map((i) => i.checkedAt).filter(Boolean);
+  const checked = live.map((i) => i.balanceAt).filter(Boolean);
   return {
     total, live, done, ending: ending.length, endingDays: soonest ? soonest.daysLeft : null,
     oldestCheck: checked.length ? Math.min(...checked) : null,
@@ -488,7 +543,7 @@ export function vouchersHtml(board, now, tz, { error = null } = {}) {
   for (const i of board.live) {
     lines.push('');
     lines.push(`${nameLine(i)} · ${dollars(i.left)}`);
-    lines.push(`${pot('🎫', 'CDC', i.heartland)} · ${pot('🛒', 'Supermarket', i.supermarket)}`);
+    lines.push(`${pot('🎫', 'Heartland', i.heartland)} · ${pot('🛒', 'Supermarket', i.supermarket)}`);
     if (i.error === 'gone') lines.push('⚠️ This link no longer works on RedeemSG.');
     if (i.validEnd != null) {
       const when = `ends ${fmtDay(i.validEnd, tz)} · ${daysText(i.daysLeft)}`;
@@ -556,20 +611,33 @@ function untilText(days) {
   return `in ${days} days`;
 }
 
-export function nudgeHtml(item, tz) {
+function nudgeLine(item, tz) {
   const when = item.daysLeft === 0 ? 'today is the last day' : item.daysLeft === 1 ? 'ends tomorrow'
     : `ends ${untilText(item.daysLeft)} (${fmtDay(item.validEnd, tz)})`;
-  const parts = [item.heartland.left ? `CDC ${dollars(item.heartland.left)}` : null,
+  const parts = [item.heartland.left ? `Heartland ${dollars(item.heartland.left)}` : null,
     item.supermarket.left ? `Supermarket ${dollars(item.supermarket.left)}` : null].filter(Boolean).join(' · ');
-  return `⏳ <b>${esc(item.name)}</b>${item.showOwner ? ` · ${esc(item.owner)}` : ''}: `
-    + `<b>${dollars(item.left)}</b> left (${parts}), ${when}.\n/vouchers has the link.`;
+  // A balance RedeemSG would not confirm this morning is said to be old.
+  const asOf = item.balanceAt ? fmtDay(item.balanceAt, tz) : 'my last check';
+  const caveat = item.error === 'gone'
+    ? `\n   ⚠️ RedeemSG no longer knows this link (balance as of ${asOf}). Add it again with /addcdc, or remove it.`
+    : item.error ? `\n   <i>Balance as of ${asOf}: I couldn’t reach RedeemSG this morning.</i>` : '';
+  return `<b>${esc(item.name)}</b>${item.showOwner ? ` · ${esc(item.owner)}` : ''}: `
+    + `<b>${dollars(item.left)}</b> left (${parts}), ${when}.${caveat}`;
+}
+
+// One message for everything that is due this morning: links that end on the
+// same day used to get a message each.
+export function nudgeHtml(items, tz) {
+  const list = [].concat(items);
+  if (list.length === 1) return `⏳ ${nudgeLine(list[0], tz)}\n/vouchers has the link.`;
+  return `⏳ <b>Vouchers ending soon</b>\n${list.map((i) => `• ${nudgeLine(i, tz)}`).join('\n')}\n/vouchers has the links.`;
 }
 
 // Which reminder is due for a link: the smallest threshold it has reached and
-// not yet been told about.
+// not yet been told about. A link RedeemSG no longer knows is still reminded
+// about, with a warning: going quiet was the worse answer.
 export function nudgeDue(item, nudgedDays) {
-  if (!(item.state === 'live' || item.state === 'ending') || item.left <= 0 || item.daysLeft == null
-    || item.error === 'gone') return null;
+  if (!(item.state === 'live' || item.state === 'ending') || item.left <= 0 || item.daysLeft == null) return null;
   const reached = NUDGE_DAYS.filter((d) => item.daysLeft <= d);
   if (!reached.length) return null;
   const stage = Math.min(...reached);
@@ -581,6 +649,10 @@ export function matchLinks(board, query) {
   const q = String(query || '').trim().toLowerCase();
   if (!q) return [];
   const all = [...board.live, ...board.done];
+  // Its number, as the "which one?" list gives it: the only way to tell two
+  // links of the same campaign and name apart.
+  const num = q.match(/^#?(\d+)$/);
+  if (num) return all.filter((i) => i.id === Number(num[1]));
   return all.filter((i) => [i.name, i.short, i.owner, `${i.short} ${i.owner}`]
     .some((s) => String(s || '').toLowerCase().includes(q)));
 }

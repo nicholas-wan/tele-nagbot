@@ -14,7 +14,8 @@ import { fireReminder } from './firing.js';
 import { primePack, tagReads } from './stickers.js';
 import { localParts, weekStart, deferQuietHours, zonedEpoch } from './time.js';
 import { recoverUpdates, recoveryStatements, pruneOldUpdatesStatement } from './updates.js';
-import { vouchersReady, listLinks, refreshLinks, voucherBoard, nudgeDue, nudgeHtml, purgeStatement } from './vouchers.js';
+import { vouchersReady, listLinks, refreshLinks, voucherBoard, nudgeDue, nudgeHtml, purgeStatement,
+         retireSettled } from './vouchers.js';
 import { drawVoucherPin } from './voucher-pin.js';
 
 // What this tick has to do, in one round trip. Nearly every minute the answer
@@ -33,8 +34,11 @@ async function dueThisTick(env, now) {
     exists('SELECT 1 FROM settings WHERE paused_until IS NOT NULL AND paused_until <= ?', now),
     exists('SELECT 1 FROM reminders WHERE paused = 0 AND next_fire_at IS NOT NULL AND next_fire_at <= ?', now),
     exists(`SELECT 1 FROM firings WHERE state = 'nagging' AND (next_nag_at IS NULL OR next_nag_at <= ?)`, now),
-    exists('SELECT 1 FROM drafts WHERE created_at < ? UNION ALL SELECT 1 FROM trash WHERE created_at < ?',
-      now - 86400000, now - 86400000),
+    // A removed voucher link past its Undo day counts too: its purge rides in
+    // the same step, and used to wait for a draft or a deleted chore to expire.
+    exists(`SELECT 1 FROM drafts WHERE created_at < ? UNION ALL SELECT 1 FROM trash WHERE created_at < ?
+      UNION ALL SELECT 1 FROM voucher_links WHERE removed_at IS NOT NULL AND removed_at < ?`,
+      now - 86400000, now - 86400000, now - 86400000),
     exists(`SELECT 1 FROM sent_messages s WHERE s.delete_after <= ?
       AND NOT EXISTS (SELECT 1 FROM firings f WHERE f.state = 'nagging'
         AND f.chat_id = s.chat_id AND f.last_message_id = s.message_id
@@ -302,11 +306,18 @@ async function dailyPost(env, chatId, column, day, prepare) {
 }
 
 // 9am local, in the first five minutes: voucher links with money left are
-// checked again, and any that has just come within 90, 60, 30, 14, 7 or 1
-// days of its last day gets one line in the group (NUDGE_DAYS). No link in it (the group sees it):
-// /vouchers answers privately with the buttons. Each threshold is claimed on
-// the row, so a second cron isolate, or the next minute, says nothing.
+// checked again, and every one that has just come within 90, 60, 30, 14, 7
+// or 1 days of its last day, or reached it (NUDGE_DAYS), goes into one
+// message for the group. No link in it (the group sees it): /vouchers answers
+// privately with the buttons. Each threshold is claimed on the row, so a
+// second cron isolate, or the next minute, says nothing.
 // Vacation mode doesn't hold it back: the money expires either way.
+//
+// A link RedeemSG did not answer for is asked about again on every tick of
+// the window, and its reminder waits for the answer; only the last tick says
+// it anyway, with the date its balance is from. It used to go out at 9:00 on
+// whatever the table last held, with no word that the number was old.
+const VOUCHER_WINDOW_MIN = 5;
 export async function sendVoucherReminders(env, now, chats = null) {
   if (!vouchersReady(env)) return;
   chats ??= await cronChats(env);
@@ -314,28 +325,39 @@ export async function sendVoucherReminders(env, now, chats = null) {
     try {
       const tz = await getTz(env, chatId);
       const p = localParts(now, tz);
-      if (p.h !== 9 || p.mi >= 5) continue;
+      if (p.h !== 9 || p.mi >= VOUCHER_WINDOW_MIN) continue;
+      // Links spent or expired a month ago leave the list by themselves.
+      const retired = await retireSettled(env, chatId, now);
       const rows = await listLinks(env, chatId);
-      if (!rows.length) continue;
-      await refreshLinks(env, chatId, { rows, maxAgeMs: 6 * 3600000, now });
+      if (!rows.length) {
+        // The last links just went: the pin goes with them.
+        if (retired) await drawVoucherPin(env, chatId, { rows, now });
+        continue;
+      }
+      await refreshLinks(env, chatId, { rows, maxAgeMs: 6 * 3600000, retryErrors: true, now });
       // The pin's days-left change overnight: redrawn every morning.
       await drawVoucherPin(env, chatId, { rows, now });
       const board = voucherBoard(rows, now, tz);
+      const lastTick = p.mi === VOUCHER_WINDOW_MIN - 1;
+      const claimed = [];
       for (const item of board.live) {
         const row = rows.find((r) => r.id === item.id);
         const stage = nudgeDue(item, row && row.nudged_days);
         if (stage == null) continue;
+        if (item.error && !lastTick) continue;
         const claim = await env.DB.prepare(
-          'UPDATE voucher_links SET nudged_days = ? WHERE id = ? AND (nudged_days IS NULL OR nudged_days > ?)'
+          'UPDATE voucher_links SET nudged_days = ? WHERE id = ? AND removed_at IS NULL AND (nudged_days IS NULL OR nudged_days > ?)'
         ).bind(stage, item.id, stage).run();
-        if (!claim.meta.changes) continue;
-        const sent = await sendMessage(env, chatId, nudgeHtml(item, tz));
-        // Refused outright: the threshold goes back, for the next minute's
-        // tick in the window. An uncertain send may have arrived, so it stays.
-        if (!sent.ok && !sent.uncertain) {
-          await env.DB.prepare('UPDATE voucher_links SET nudged_days = ? WHERE id = ? AND nudged_days = ?')
-            .bind(row ? row.nudged_days : null, item.id, stage).run();
-        }
+        if (claim.meta.changes) claimed.push({ item, stage, before: row ? row.nudged_days : null });
+      }
+      if (!claimed.length) continue;
+      const sent = await sendMessage(env, chatId, nudgeHtml(claimed.map((c) => c.item), tz));
+      // Refused outright: the thresholds go back, for the next minute's tick
+      // in the window. An uncertain send may have arrived, so they stay.
+      if (!sent.ok && !sent.uncertain) {
+        await env.DB.batch(claimed.map((c) => env.DB.prepare(
+          'UPDATE voucher_links SET nudged_days = ? WHERE id = ? AND nudged_days = ?'
+        ).bind(c.before, c.item.id, c.stage)));
       }
     } catch (e) {
       console.log(`voucher reminders for chat ${chatId} failed: ${e.stack || e}`);
