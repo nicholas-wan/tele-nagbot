@@ -34,7 +34,7 @@ import { chatReads } from './context.js';
 import { drawVoucherPin } from './voucher-pin.js';
 import {
   addLink, refreshLinks, voucherBoard, removeLink, restoreLink, linkUrl, linkById, fetchGroup, redemptions,
-  vouchersReady, voucherIds, fmtDay, FRESH_MS, labelLink, cleanLabel,
+  vouchersReady, voucherIds, fmtDay, FRESH_MS, labelLink, cleanLabel, linkUrls,
 } from './vouchers.js';
 import { miniAppLink } from './miniapp-link.js';
 
@@ -131,13 +131,19 @@ export const LINK_SESSION_MS = 60 * 60 * 1000;
 async function vouchersReply(env, rows, tz, { now = Date.now(), withLinks = false, ...extra } = {}) {
   const board = voucherBoard(rows, now, tz);
   const byId = new Map(rows.map((r) => [r.id, r]));
-  const item = async (i) => ({
-    id: i.id, name: i.name, short: i.short, owner: i.showOwner ? i.owner : null, label: i.label, art: i.art, state: i.state,
-    heartland: i.heartland, supermarket: i.supermarket, left: i.left, total: i.total,
-    daysLeft: i.daysLeft, ends: i.validEnd != null ? fmtDay(i.validEnd, tz, { year: i.state === 'expired' }) : null,
-    lastUsed: i.lastUsedAt ? fmtDay(i.lastUsedAt, tz) : null, error: i.error,
-    url: withLinks ? await linkUrl(env, byId.get(i.id)) : null,
-  });
+  const item = async (i) => {
+    // The link's front page (url), and each kind's own page (urls), which
+    // RedeemSG opens straight on that kind's vouchers.
+    const urls = withLinks ? await linkUrls(env, byId.get(i.id)) : null;
+    return {
+      id: i.id, name: i.name, short: i.short, owner: i.showOwner ? i.owner : null, label: i.label, art: i.art, state: i.state,
+      heartland: i.heartland, supermarket: i.supermarket, left: i.left, total: i.total,
+      daysLeft: i.daysLeft, ends: i.validEnd != null ? fmtDay(i.validEnd, tz, { year: i.state === 'expired' }) : null,
+      lastUsed: i.lastUsedAt ? fmtDay(i.lastUsedAt, tz) : null, error: i.error,
+      url: urls ? urls.home : null,
+      urls: urls ? { heartland: urls.heartland, supermarket: urls.supermarket } : null,
+    };
+  };
   return json({
     ok: true,
     vouchers: {

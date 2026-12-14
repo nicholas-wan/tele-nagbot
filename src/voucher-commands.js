@@ -65,6 +65,8 @@ async function balanceView(env, place, { force = false, links = 'live', note = n
   let html = vouchersHtml(board, Date.now(), tz);
   if (links === 'all' && (board.live.length || board.done.length)) {
     html = '🎫 <b>Your voucher links</b>\nTap one to open RedeemSG and show the QR code at the till.';
+  } else if (board.live.length) {
+    html += '\n\n<i>🎫 and 🛒 open that kind’s vouchers on RedeemSG. /vouchers link has each link’s front page.</i>';
   }
   if (note) html = `${note}\n\n${html}`;
   const empty = !board.live.length && !board.done.length;

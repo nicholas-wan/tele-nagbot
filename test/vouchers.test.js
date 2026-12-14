@@ -326,12 +326,20 @@ describe('/vouchers', () => {
     calls.length = 0;
   });
 
-  it('lists balances privately with one button per link that has money left', async () => {
+  it('lists balances privately with a button for each kind that has money left, straight to that kind on RedeemSG', async () => {
     await webhook(groupMessage('/vouchers'));
     const reply = privateSends().at(-1).body;
     expect(reply.ephemeral_message_parameters).toBeTruthy();
     const urls = reply.reply_markup.inline_keyboard.flat().filter((b) => b.url && b.url.includes('voucher.redeem'));
-    expect(urls.map((b) => b.text)).toEqual(['🎫 SG60 Adults (Nicholas) · $222', '🎫 CDC Jan 2026 · $12']);
+    expect(urls.map((b) => [b.text, b.url])).toEqual([
+      ['🎫 SG60 Adults (Nicholas) · $52', `https://voucher.redeem.gov.sg/${SG60}/heartland`],
+      ['🛒 SG60 Adults (Nicholas) · $170', `https://voucher.redeem.gov.sg/${SG60}/supermarket`],
+      // Its supermarket vouchers are spent, so there is nothing to open there.
+      ['🎫 CDC Jan 2026 · $12', `https://voucher.redeem.gov.sg/${JAN}/heartland`],
+    ]);
+    // Long labels get a row each; a lone one has its own anyway.
+    expect(reply.reply_markup.inline_keyboard.slice(0, 3).map((row) => row.length)).toEqual([1, 1, 1]);
+    expect(reply.text).toContain('🎫 and 🛒 open that kind’s vouchers on RedeemSG');
     expect(reply.reply_markup.inline_keyboard.flat().some((b) => b.url === 'https://t.me/NagBot/chores?startapp=g-100123_v&mode=compact')).toBe(true);
     // Fresh balances are not fetched again.
     expect(calls.filter((c) => c.redeem)).toEqual([]);
@@ -341,6 +349,17 @@ describe('/vouchers', () => {
     await webhook(groupMessage('/vouchers link'));
     const buttons = privateSends().at(-1).body.reply_markup.inline_keyboard.flat().filter((b) => b.url && b.url.includes('voucher.redeem'));
     expect(buttons.map((b) => b.text)).toEqual(['🎫 SG60 Adults (Nicholas) · $222', '🎫 CDC Jan 2026 · $12', '▫️ CDC Jun 2026 · spent']);
+    // The whole link, not one kind of it.
+    expect(buttons.map((b) => b.url)).toEqual([SG60, JAN, JUN].map((id) => `https://voucher.redeem.gov.sg/${id}`));
+  });
+
+  it('puts two short kind buttons side by side', async () => {
+    // Money in both kinds of a link with a short name and no owner shown.
+    sql.prepare('UPDATE voucher_links SET supermarket_left = 3000 WHERE campaign_name LIKE ?').run('%January%');
+    await webhook(groupMessage('/vouchers'));
+    const rows = privateSends().at(-1).body.reply_markup.inline_keyboard;
+    expect(rows.find((row) => row[0].text.startsWith('🎫 CDC Jan 2026')).map((b) => b.text))
+      .toEqual(['🎫 CDC Jan 2026 · $12', '🛒 CDC Jan 2026 · $30']);
   });
 
   it('refresh asks RedeemSG again for live links only, and not twice within a minute', async () => {
@@ -740,11 +759,13 @@ describe('the Mini App', () => {
     const added = await call('vouchers', { link: link(SG60) });
     expect(added.ok).toBe(true);
     expect(added.vouchers.live[0]).toMatchObject({ name: 'SG60 Vouchers (Adults)', art: 'sg60', left: 22200, owner: 'Nicholas',
-      daysLeft: 17, ends: '31 Dec', url: `https://voucher.redeem.gov.sg/${SG60}` });
+      daysLeft: 17, ends: '31 Dec', url: `https://voucher.redeem.gov.sg/${SG60}`,
+      urls: { heartland: `https://voucher.redeem.gov.sg/${SG60}/heartland`, supermarket: `https://voucher.redeem.gov.sg/${SG60}/supermarket` } });
     expect(JSON.stringify(added)).not.toMatch(/EXAMPLE STREET|000001/);
     const stale = await call('vouchers', null, { age: 2 * 3600000 });
     expect(stale.ok).toBe(true);
     expect(stale.vouchers.linksLocked).toBe(true);
+    expect(stale.vouchers.live[0]).toMatchObject({ url: null, urls: null });
     expect(JSON.stringify(stale)).not.toContain(SG60);
   });
 

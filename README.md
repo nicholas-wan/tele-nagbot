@@ -53,7 +53,8 @@ Done. Our two cats, Latte and Mocha, do the nagging.
 - **Voucher balances.** Send the bot your CDC or SG60 voucher links
   (`/addcdc <link>`, best in a DM) and `/vouchers` shows what is left in
   each, CDC and supermarket apart, spent and expired ones struck through,
-  with a button to open each link at the till. A second pin under the board
+  with buttons that open each link's heartland or supermarket vouchers
+  straight on RedeemSG at the till. A second pin under the board
   keeps the balances in view, the Mini App has a Vouchers tab, and the group
   hears when money is about to expire: monthly from three months before,
   then 14, 7 and 1 days before and on the last day, in one message for

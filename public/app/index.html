@@ -465,7 +465,11 @@ const sdkReady = new Promise((resolve) => {
     flex: 1; min-height: 42px; border: 0; border-radius: 10px; cursor: pointer; font-weight: 600; font-size: 15px;
     background: color-mix(in srgb, var(--accent) var(--tint), transparent); color: var(--accent);
   }
-  .vacts button.go { background: var(--accent); color: var(--accent-text); }
+  .vacts button.go { background: var(--accent); color: var(--accent-text); white-space: nowrap; padding: 0 6px; }
+  /* The Open row (one button per kind with money left) sits over History. */
+  .vacts.open { padding-bottom: 8px; }
+  .vacts.open + .vacts { padding-top: 0; }
+  .vacts.bare { padding: 16px 0 0; }
   .vacts button:active { opacity: 0.75; }
   .row.vused { text-align: left; }
   .row.vused .vart { height: 22px; width: 58px; object-fit: contain; object-position: left center; filter: grayscale(1); opacity: 0.5; }
@@ -1843,10 +1847,21 @@ function voucherCard(v, locked, { actions = true } = {}) {
     v.error === 'gone' ? h('div', { class: 'note', style: 'margin: 6px 0 0' }, 'RedeemSG no longer knows this link.') : null,
     pot('heartland', v.heartland),
     pot('supermarket', v.supermarket),
-    actions ? h('div', { class: 'vacts' },
-      // A locked page says so on the button, before the tap at the till.
-      h('button', { class: 'go', type: 'button', onclick: () => openVoucher(v, locked) }, locked ? '🔒 Unlock' : 'Open'),
-      h('button', { type: 'button', onclick: () => openVoucherScreen(v) }, 'History')) : null);
+    actions ? [openRow(v, locked),
+      h('div', { class: 'vacts' }, h('button', { type: 'button', onclick: () => openVoucherScreen(v) }, 'History'))] : null);
+}
+
+// The Open buttons: one for each kind with money left, each going straight to
+// that kind's vouchers on RedeemSG (asked for 14 Dec 2026: one Open landed on
+// the link's front page, with the kind still to pick at the till). A locked
+// page says so on the button, before the tap.
+function openRow(v, locked, extra = '') {
+  const row = (buttons) => h('div', { class: `vacts open ${extra}`.trim() }, buttons);
+  if (locked) {
+    return row([h('button', { class: 'go', type: 'button', onclick: () => openVoucher(v, true) }, '🔒 Unlock')]);
+  }
+  return row(['heartland', 'supermarket'].filter((kind) => v[kind].left > 0).map((kind) =>
+    h('button', { class: 'go', type: 'button', onclick: () => openVoucher(v, false, kind) }, `Open ${POTS[kind].label}`)));
 }
 
 function usedRow(v) {
@@ -1901,7 +1916,8 @@ function vouchers() {
     d.done.length ? [h('div', { class: 'label' }, 'Used up'), h('div', { class: 'section' }, d.done.map(usedRow))] : null,
     h('div', { class: 'note', style: 'margin-top: 14px' }, [
       when ? checkedText(d.checked) : null,
-      d.linksLocked ? 'Links lock an hour after this page opens. Unlock opens it afresh.' : 'Open shows the QR code for the cashier to scan.',
+      d.linksLocked ? 'Links lock an hour after this page opens. Unlock opens it afresh.'
+        : 'Each Open goes straight to that kind’s vouchers on RedeemSG, to pick and show the QR code.',
     ].filter(Boolean).join(' · ')),
   ];
 }
@@ -1919,7 +1935,7 @@ function voucher() {
   return [
     header(v.short || v.name),
     voucherCard(v, state.locked, { actions: false }),
-    live ? h('button', { class: 'primary first', onclick: () => openVoucher(v, state.locked) }, state.locked ? '🔒 Unlock' : 'Open vouchers') : null,
+    live ? openRow(v, state.locked, 'bare') : null,
     h('div', { class: 'label' }, 'Spent'),
     history == null ? bones(3, 'action')
       : history.error ? h('div', { class: 'note', role: 'alert' }, history.error)
@@ -2004,7 +2020,7 @@ async function saveVoucher(button) {
   }
 }
 
-function openVoucher(v, locked) {
+function openVoucher(v, locked, kind = null) {
   haptic('tap');
   if (locked || !v.url) {
     // Opening the Mini App's own link starts it again with a fresh sign-in,
@@ -2017,8 +2033,12 @@ function openVoucher(v, locked) {
     toast('Links need a fresh sign-in. Close this and tap 🐾 Vouchers in the chat again.', 'error');
     return;
   }
-  if (!inTelegram) { toast('In Telegram this opens RedeemSG with the QR code.'); return; }
-  tgCall(() => tg.openLink(v.url));
+  if (!inTelegram) {
+    toast(kind ? `In Telegram this opens the ${POTS[kind].label} vouchers on RedeemSG.` : 'In Telegram this opens RedeemSG with the QR code.');
+    return;
+  }
+  const url = (kind && v.urls && v.urls[kind]) || v.url;
+  tgCall(() => tg.openLink(url));
 }
 
 async function openVoucherScreen(v) {
@@ -2337,6 +2357,7 @@ function previewVouchers(method, path, body, reply) {
         left: 0, total: 50000, daysLeft: 382, ends: '31 Dec 2027', lastUsed: '3 Dec', error: null, url: 'https://example.invalid/jun' },
     ];
   }
+  for (const v of sampleVouchers) v.urls = v.urls || { heartland: `${v.url}/heartland`, supermarket: `${v.url}/supermarket` };
   const board = () => {
     const live = sampleVouchers.filter((v) => !v.removed && (v.state === 'live' || v.state === 'ending'));
     const done = sampleVouchers.filter((v) => !v.removed && !live.includes(v));

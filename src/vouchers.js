@@ -95,7 +95,13 @@ export function wasRedacted(msg) {
   return Boolean(msg) && [msg.text, msg.caption].some((t) => String(t || '').includes(`${VOUCHER_HOST}/${REDACTED}`));
 }
 
-export const voucherUrl = (id) => `https://${VOUCHER_HOST}/${id}`;
+// A link's page on RedeemSG. With a kind, the page opens straight on that
+// kind's vouchers, ready to pick and show the QR code: RedeemSG routes
+// /<id>/heartland and /<id>/supermarket (its "/:groupId/:voucherType", read
+// from the page's own script, 14 Dec 2026). A kind the link does not have
+// falls back to the link's front page there.
+export const KINDS = ['heartland', 'supermarket'];
+export const voucherUrl = (id, kind = null) => `https://${VOUCHER_HOST}/${id}${KINDS.includes(kind) ? `/${kind}` : ''}`;
 
 // ---------------------------------------------------------------------------
 // Encryption at rest. VOUCHER_KEY is any long random string (a Worker
@@ -415,10 +421,20 @@ export function purgeStatement(env, now = Date.now()) {
   return env.DB.prepare('DELETE FROM voucher_links WHERE removed_at IS NOT NULL AND removed_at < ?').bind(now - DAY);
 }
 
-// The decrypted link of a row, or null.
-export async function linkUrl(env, row) {
+// The decrypted link of a row (of one kind's vouchers, with `kind`), or null.
+export async function linkUrl(env, row, kind = null) {
   try {
-    return voucherUrl(await decryptId(env, row.id_enc, row.chat_id));
+    return voucherUrl(await decryptId(env, row.id_enc, row.chat_id), kind);
+  } catch {
+    return null;
+  }
+}
+
+// A link's front page and each kind's own page, or null.
+export async function linkUrls(env, row) {
+  try {
+    const id = await decryptId(env, row.id_enc, row.chat_id);
+    return { home: voucherUrl(id), heartland: voucherUrl(id, 'heartland'), supermarket: voucherUrl(id, 'supermarket') };
   } catch {
     return null;
   }
@@ -563,21 +579,36 @@ export function vouchersHtml(board, now, tz, { error = null } = {}) {
   return lines.join('\n');
 }
 
-// One button per link that still has money on it: the link opens RedeemSG's
-// own page, which shows the QR code at the till.
+// The balances' buttons: for each link with money on it, one per kind that
+// has some left (🎫 heartland, 🛒 supermarket), each opening RedeemSG straight
+// on that kind's vouchers, so the till is one tap from the QR code (asked
+// for 14 Dec 2026; there was one button per link, and the kind was picked on
+// RedeemSG's page). `/vouchers link` (links: 'all') keeps one button per
+// link, spent and expired ones too, to the link's front page.
+const KIND_GLYPH = { heartland: '🎫', supermarket: '🛒' };
+// Two buttons share a row only while both labels are short enough to read.
+const PAIR_MAX = 24;
 export async function vouchersMarkup(env, chatId, board, rows, { links = 'live', dm = false } = {}) {
   const byId = new Map(rows.map((r) => [r.id, r]));
   const listed = links === 'all' ? [...board.live, ...board.done] : board.live;
-  const buttons = [];
-  for (const i of listed) {
-    const url = await linkUrl(env, byId.get(i.id));
-    if (!url) continue;
-    const tag = i.state === 'spent' ? ' · spent' : i.state === 'expired' ? ' · expired' : ` · ${dollars(i.left)}`;
-    const owner = i.showOwner ? ` (${i.owner})` : '';
-    buttons.push({ text: `${i.state === 'spent' || i.state === 'expired' ? '▫️' : '🎫'} ${i.short}${owner}${tag}`, url });
-  }
   const rowsOut = [];
-  for (let k = 0; k < buttons.length; k += 2) rowsOut.push(buttons.slice(k, k + 2));
+  const plain = [];
+  for (const i of listed) {
+    const urls = await linkUrls(env, byId.get(i.id));
+    if (!urls) continue;
+    const owner = i.showOwner ? ` (${i.owner})` : '';
+    const settled = i.state === 'spent' || i.state === 'expired';
+    if (links === 'all' || settled) {
+      const tag = i.state === 'spent' ? ' · spent' : i.state === 'expired' ? ' · expired' : ` · ${dollars(i.left)}`;
+      plain.push({ text: `${settled ? '▫️' : '🎫'} ${i.short}${owner}${tag}`, url: urls.home });
+      continue;
+    }
+    const pair = KINDS.filter((kind) => i[kind].left > 0)
+      .map((kind) => ({ text: `${KIND_GLYPH[kind]} ${i.short}${owner} · ${dollars(i[kind].left)}`, url: urls[kind] }));
+    if (pair.length === 2 && pair.some((b) => b.text.length > PAIR_MAX)) rowsOut.push([pair[0]], [pair[1]]);
+    else if (pair.length) rowsOut.push(pair);
+  }
+  for (let k = 0; k < plain.length; k += 2) rowsOut.push(plain.slice(k, k + 2));
   const app = miniAppLink(env, chatId, 'v');
   const tools = [{ text: '🔄 Refresh', callback_data: links === 'all' ? 'vr:all' : 'vr' }];
   if (app) tools.push({ text: '🐾 Vouchers', url: app });
