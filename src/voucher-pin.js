@@ -8,7 +8,7 @@
 // top straight after, and checkBoardOnTop (dashboard.js) and POST
 // /admin?board know it is the bot's own and spare it.
 
-import { sendMessage, editMessage, deleteMessage, pinMessage, messageIsGone, removePinned, esc } from './tg.js';
+import { sendMessage, editMessage, deleteMessage, pinMessage, unpinMessage, messageIsGone, removePinned, esc } from './tg.js';
 import { getTz } from './household.js';
 import { listLinks, voucherBoard, dollars, fmtDay, vouchersReady } from './vouchers.js';
 import { miniAppLink } from './miniapp-link.js';
@@ -37,6 +37,11 @@ export function voucherPinHtml(board, now, tz) {
   const failing = board.errors ? ' · couldn’t reach RedeemSG' : '';
   lines.push('', `<i>Checked ${clock}${failing}. Links: 🐾 Vouchers, or /vouchers.</i>`);
   return lines.join('\n');
+}
+
+export async function raiseBoard(env, chatId, board) {
+  await unpinMessage(env, chatId, board);
+  return pinMessage(env, chatId, board);
 }
 
 export function voucherPinButtons(env, chatId) {
@@ -99,9 +104,11 @@ export async function drawVoucherPin(env, chatId, { rows = null, now = Date.now(
     }
     const pinned = await pinMessage(env, chatId, newId);
     if (!pinned.ok) console.log(`voucher pin FAILED for chat ${chatId}: ${pinned.description || 'unknown'}`);
-    // The chore board goes back on top, where the pin bar shows it.
+    // The chore board goes back on top, where the pin bar shows it. Pinning
+    // a message that is already pinned does not move it up (seen live, 14 Dec
+    // 2026), so it is unpinned first.
     const board = settings && settings.dashboard_msg_id;
-    if (board) await pinMessage(env, chatId, board);
+    if (board) await raiseBoard(env, chatId, board);
   } catch (e) {
     console.log(`drawVoucherPin failed: ${e}`);
   }

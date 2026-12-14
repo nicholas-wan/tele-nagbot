@@ -364,8 +364,9 @@ describe('the pinned voucher message', () => {
     expect(pin.reply_markup.inline_keyboard[0].map((b) => b.text)).toEqual(['🐾 Vouchers', '🔄 Refresh']);
     const pinId = sql.prepare(`SELECT voucher_msg_id FROM settings WHERE chat_id = ${GROUP}`).get().voucher_msg_id;
     expect(pinId).toBeTruthy();
-    // Pinned, then the chore board (99) put back on top.
+    // Pinned, then the chore board (99) unpinned and pinned again, on top.
     expect(pins()).toEqual([pinId, 99]);
+    expect(calls.filter((c) => c.method === 'unpinChatMessage').map((c) => c.body.message_id)).toEqual([99]);
   });
 
   it('is edited in place after that, with spent kinds and links struck through', async () => {
@@ -403,7 +404,8 @@ describe('the pinned voucher message', () => {
     vi.stubGlobal('fetch', vi.fn(async (url, init) => (String(url).endsWith('/getChat')
       ? new Response(JSON.stringify({ ok: true, result: { pinned_message: { message_id: 555 } } })) : original(url, init))));
     expect(await checkBoardOnTop(env, GROUP)).toBe('fixed');
-    expect(calls.filter((c) => c.method === 'unpinChatMessage')).toEqual([]);
+    // The board is raised (unpinned, pinned); the voucher pin stays pinned.
+    expect(calls.filter((c) => c.method === 'unpinChatMessage').map((c) => c.body.message_id)).toEqual([99]);
     expect(pins()).toEqual([99]);
   });
 });

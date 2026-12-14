@@ -403,6 +403,8 @@ export async function checkBoardOnTop(env, chatId) {
   // and it stays pinned.
   if (top && top === vouchers) {
     console.log(`voucher pin is above the board in chat ${chatId} — re-pinning the board`);
+    // Pinning an already-pinned message does not raise it: unpin it first.
+    await unpinMessage(env, chatId, board);
     await pinMessage(env, chatId, board);
     return 'fixed';
   }
