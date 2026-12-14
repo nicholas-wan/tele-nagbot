@@ -352,6 +352,13 @@ describe('/vouchers', () => {
 
 describe('the pinned voucher message', () => {
   const pins = () => calls.filter((c) => c.method === 'pinChatMessage').map((c) => c.body.message_id);
+  const boardId = () => sql.prepare(`SELECT dashboard_msg_id FROM settings WHERE chat_id = ${GROUP}`).get().dashboard_msg_id;
+  // A chore, so the household has a board (message 99) to keep on top.
+  beforeEach(() => {
+    sql.prepare(`INSERT INTO reminders (id, chat_id, display_num, text, schedule_kind, schedule_detail, nag_intervals,
+      next_fire_at, paused, created_at, scored) VALUES (1, ?, 1, 'trash', 'daily', '{"h":19,"mi":0}', '[15,30,60]', ?, 0, 0, 1)`)
+      .run(GROUP, NOW + 86400000);
+  });
 
   it('is posted once, pinned under the board, and holds balances but no link', async () => {
     await webhook(groupMessage(`/addcdc ${link(SG60)}`));
@@ -364,9 +371,17 @@ describe('the pinned voucher message', () => {
     expect(pin.reply_markup.inline_keyboard[0].map((b) => b.text)).toEqual(['🐾 Vouchers', '🔄 Refresh']);
     const pinId = sql.prepare(`SELECT voucher_msg_id FROM settings WHERE chat_id = ${GROUP}`).get().voucher_msg_id;
     expect(pinId).toBeTruthy();
-    // Pinned, then the chore board (99) unpinned and pinned again, on top.
-    expect(pins()).toEqual([pinId, 99]);
-    expect(calls.filter((c) => c.method === 'unpinChatMessage').map((c) => c.body.message_id)).toEqual([99]);
+    // Telegram puts the newest pinned message on top, so the board is sent
+    // again after the voucher pin, pinned, and the old board (99) deleted.
+    const board = boardId();
+    expect(board).toBeGreaterThan(pinId);
+    expect(pins()).toEqual([pinId, board]);
+    expect(calls.some((c) => c.method === 'deleteMessage' && c.body.message_id === 99)).toBe(true);
+    // Drawn again later, it is edited, and the board stays where it is.
+    calls.length = 0;
+    await webhook(groupMessage(`/addcdc ${link(JAN)}`));
+    expect(pinSends()).toEqual([]);
+    expect(boardId()).toBe(board);
   });
 
   it('is edited in place after that, with spent kinds and links struck through', async () => {
@@ -404,9 +419,10 @@ describe('the pinned voucher message', () => {
     vi.stubGlobal('fetch', vi.fn(async (url, init) => (String(url).endsWith('/getChat')
       ? new Response(JSON.stringify({ ok: true, result: { pinned_message: { message_id: 555 } } })) : original(url, init))));
     expect(await checkBoardOnTop(env, GROUP)).toBe('fixed');
-    // The board is raised (unpinned, pinned); the voucher pin stays pinned.
-    expect(calls.filter((c) => c.method === 'unpinChatMessage').map((c) => c.body.message_id)).toEqual([99]);
-    expect(pins()).toEqual([99]);
+    // A new board, newer than the voucher pin; the voucher pin stays pinned.
+    expect(boardId()).toBeGreaterThan(555);
+    expect(pins()).toEqual([boardId()]);
+    expect(calls.some((c) => c.method === 'unpinChatMessage' && c.body.message_id === 555)).toBe(false);
   });
 });
 

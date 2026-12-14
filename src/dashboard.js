@@ -1,7 +1,7 @@
 // The pinned dashboard: the chore-list card shared by /list and the pin, and
 // the schedule/emoji text helpers everything renders chores with.
 
-import { tg, sendMessage, editMessage, esc, pinMessage, unpinMessage, removePinned, messageIsGone,
+import { tg, sendMessage, editMessage, deleteMessage, esc, pinMessage, unpinMessage, removePinned, messageIsGone,
          SWEEP_QUEUE, flushSweepRecords } from './tg.js';
 import { fmtLocal, fmtShort, fmtClock, fmtTime, localParts, DAY_NAMES } from './time.js';
 import { isScored } from './household.js';
@@ -399,20 +399,44 @@ export async function checkBoardOnTop(env, chatId) {
   if (!chat.ok) return 'unknown';
   const top = chat.result.pinned_message ? chat.result.pinned_message.message_id : null;
   if (top === board) return 'ok';
-  // The voucher pin belongs under the board: the board goes back over it,
-  // and it stays pinned.
+  // The voucher pin belongs under the board, and it stays pinned.
   if (top && top === vouchers) {
-    console.log(`voucher pin is above the board in chat ${chatId} — re-pinning the board`);
-    // Pinning an already-pinned message does not raise it: unpin it first.
-    await unpinMessage(env, chatId, board);
-    await pinMessage(env, chatId, board);
-    return 'fixed';
+    console.log(`voucher pin is above the board in chat ${chatId} — sending the board again`);
+    return await keepBoardNewest(env, chatId) ? 'fixed' : 'other';
   }
   if (top && top !== pad) return 'other';
   console.log(`board is not the top pin in chat ${chatId}: top=${top || 'none'}, board=${board} — repairing`);
   if (top) await unpinMessage(env, chatId, top);
   await pinMessage(env, chatId, board);
   return 'fixed';
+}
+
+// Telegram puts the most recently *sent* pinned message on top (getChat's
+// pinned_message, and the chat's pin bar), whatever order the pins were made
+// in: re-pinning an older message does not raise it (seen live, 14 Dec 2026).
+// So the board must be a newer message than the voucher pin. When it is not,
+// it is sent again, pinned, and the old one deleted. Message ids only grow,
+// so comparing them says which was sent last. True when it moved.
+export async function keepBoardNewest(env, chatId) {
+  const row = await env.DB.prepare('SELECT dashboard_msg_id, voucher_msg_id FROM settings WHERE chat_id = ?')
+    .bind(chatId).first();
+  const board = row && row.dashboard_msg_id;
+  const vouchers = row && row.voucher_msg_id;
+  if (!board || !vouchers || board > vouchers) return false;
+  const claim = await env.DB.prepare('UPDATE settings SET dashboard_msg_id = NULL WHERE chat_id = ? AND dashboard_msg_id = ?')
+    .bind(chatId, board).run();
+  if (!claim.meta.changes) return false;
+  await drawDashboard(env, chatId);
+  const after = await env.DB.prepare('SELECT dashboard_msg_id FROM settings WHERE chat_id = ?').bind(chatId).first();
+  if (after && after.dashboard_msg_id && after.dashboard_msg_id !== board) {
+    const gone = await deleteMessage(env, chatId, board);
+    if (!gone.ok) await unpinMessage(env, chatId, board);
+    return true;
+  }
+  // No new board (nothing on the list, or Telegram refused): the old one stays.
+  await env.DB.prepare('UPDATE settings SET dashboard_msg_id = ? WHERE chat_id = ? AND dashboard_msg_id IS NULL')
+    .bind(board, chatId).run();
+  return false;
 }
 
 async function drawDashboard(env, chatId) {
