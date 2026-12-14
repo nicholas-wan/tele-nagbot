@@ -10,9 +10,10 @@ import worker from '../src/index.js';
 import { signInitData } from '../src/miniapp-auth.js';
 import { miniAppLink } from '../src/miniapp-link.js';
 import { sendVoucherReminders, runCron } from '../src/cron.js';
+import { voucherPinHtml } from '../src/voucher-pin.js';
 import { checkBoardOnTop } from '../src/dashboard.js';
 import {
-  voucherIds, redactVoucherLinks, encryptId, decryptId, hashId, summarise, voucherBoard, vouchersHtml,
+  addLink, listLinks, refreshLinks, removeLink, restoreLink, voucherIds, redactVoucherLinks, encryptId, decryptId, hashId, summarise, voucherBoard, vouchersHtml,
   shortName, nudgeDue, daysLeft, MAX_LINKS, FORCE_FLOOR_MS, SETTLED_KEEP_MS,
 } from '../src/vouchers.js';
 import { d1 } from './d1.js';
@@ -133,6 +134,18 @@ describe('finding and redacting links', () => {
     expect(voucherIds({ text: `https://evil.example/${SG60}` })).toEqual([]);
   });
 
+  it('keeps adjacent links and deduplicates repeats', () => {
+    expect(voucherIds({ text: `${link(JAN)},${link(JUN)};${link(JAN)}` })).toEqual([JAN, JUN]);
+  });
+
+  it('recovers a redacted hidden link without turning the caption into a chore', async () => {
+    await webhook(redactVoucherLinks(groupMessage('/chore shopping 7pm', {
+      entities: [{ type: 'text_link', url: link(JAN) }],
+    })));
+    expect(sql.prepare('SELECT COUNT(*) AS n FROM reminders').get().n).toBe(0);
+    expect(privateSends().at(-1).body.text).toContain('Send it again');
+  });
+
   it('finds and removes a link carried percent-encoded inside another URL', () => {
     const wrapped = `https://www.example.com/url?q=https%3A%2F%2Fvoucher.redeem.gov.sg%2F${SG60}%3Flang%3Den-US`;
     expect(voucherIds({ text: wrapped })).toEqual([SG60]);
@@ -147,6 +160,61 @@ describe('finding and redacting links', () => {
     for (const id of [SG60, JAN, JUN]) expect(text).not.toContain(id);
     expect(out.message.text).toBe('x https://voucher.redeem.gov.sg/[link removed]?lang=en-US&survey=claim');
     expect(out.n).toBe(3);
+  });
+});
+
+describe('balance integrity', () => {
+  it('never invents a check time for an unverified balance', async () => {
+    const { row } = await addLink(env, GROUP, nick, JAN);
+    const board = voucherBoard([{ ...row, balance_at: null, check_error: 'unreachable' }], NOW, TZ);
+    const pin = voucherPinHtml(board, NOW, TZ);
+    expect(pin).not.toContain('Checked');
+    expect(pin).toContain('Balance could not be confirmed');
+  });
+
+  it('rejects incomplete or unknown notes instead of treating them as spent', () => {
+    const note = GROUPS[JAN].data.vouchers[0];
+    for (const notes of [[], [null], [note, { ...note, state: 'pending' }],
+      [{ ...note, type: 'unknown' }], [{ ...note, voucher_value: 'invalid' }]]) {
+      expect(summarise({ campaign: GROUPS[JAN].campaign, data: { vouchers: notes } })).toBeNull();
+    }
+  });
+
+  it('keeps the last good balance and retries after an unreadable response', async () => {
+    await addLink(env, GROUP, nick, JAN);
+    fetch.mockResolvedValueOnce(Response.json({ campaign: GROUPS[JAN].campaign, data: { vouchers: [] } }));
+    const now = NOW + FORCE_FLOOR_MS;
+    const [failed] = await refreshLinks(env, GROUP, { force: true, now });
+    expect(failed).toMatchObject({ heartland_left: 1200, balance_at: NOW, check_error: 'unreadable' });
+    const [ok] = await refreshLinks(env, GROUP, { force: true, now: now + 15000 });
+    expect(ok).toMatchObject({ heartland_left: 1200, check_error: null, balance_at: now + 15000 });
+  });
+
+  it('discards an older failed check and omits links removed during a refresh', async () => {
+    await addLink(env, GROUP, nick, JAN);
+    const rows = await listLinks(env, GROUP);
+    const now = NOW + FORCE_FLOOR_MS;
+    await refreshLinks(env, GROUP, { force: true, now: now + 1 });
+    redeemUp = false;
+    const [latest] = await refreshLinks(env, GROUP, { rows, force: true, now });
+    expect(latest).toMatchObject({ checked_at: now + 1, check_error: null });
+    await removeLink(env, GROUP, latest.id);
+    expect(await refreshLinks(env, GROUP, { rows, force: true, now: now + 2 })).toEqual([]);
+  });
+
+  it('enforces the last slot across racing adds, re-add and undo', async () => {
+    const { row } = await addLink(env, GROUP, nick, JAN);
+    await removeLink(env, GROUP, row.id);
+    for (let i = 1; i < MAX_LINKS; i++) {
+      sql.prepare("INSERT INTO voucher_links (chat_id, id_hash, id_enc, added_at) VALUES (?, ?, 'x', 0)").run(GROUP, `h${i}`);
+    }
+    const results = await Promise.all([SG60, JUN].map((id) => addLink(env, GROUP, nick, id)));
+    expect(results.filter((r) => r.ok)).toHaveLength(1);
+    expect(await restoreLink(env, GROUP, row.id)).toBe(false);
+    expect((await addLink(env, GROUP, nick, JAN)).ok).toBe(false);
+    expect(await listLinks(env, GROUP)).toHaveLength(MAX_LINKS);
+    await removeLink(env, GROUP, results.find((r) => r.ok).row.id);
+    expect(await addLink(env, GROUP, nick, JAN)).toMatchObject({ status: 'restored', row: { id: row.id } });
   });
 });
 
@@ -397,7 +465,8 @@ describe('/vouchers', () => {
     const text = privateSends().at(-1).body.text;
     expect(text).toContain('Checked 3 days ago · couldn’t reach RedeemSG');
     const pin = calls.filter((c) => c.method === 'editMessageText').at(-1).body.text;
-    expect(pin).toContain('Checked 14 Dec, 10:00 am · couldn’t reach RedeemSG since');
+    expect(pin).toContain('Checked 14 Dec, 10:00 am');
+    expect(pin).toContain('Balance could not be confirmed');
   });
 
   it('takes three links from one message and says the fourth was left out', async () => {
@@ -691,6 +760,9 @@ describe('the 9am reminder', () => {
       GROUPS[JAN] = known;
     }
     expect(publicSends()).toHaveLength(1);
+    const pin = calls.find((c) => c.method === 'editMessageText' && isPin(c));
+    expect(pin.body.text).toContain('Link unavailable. Showing the last known balance.');
+    expect(pin.body.text).not.toContain(JAN);
     expect(publicSends()[0].body.text).toContain('⚠️ RedeemSG no longer knows this link (balance as of 14 Dec)');
   });
 
@@ -718,6 +790,15 @@ describe('the 9am reminder', () => {
 
 describe('a link edited into a group message', () => {
   const edited = (text) => ({ edited_message: { message_id: 41, chat: { id: GROUP, type: 'supergroup' }, from: nick, text, edit_date: 1 } });
+
+  it('handles a link edited into a DM without replaying unrelated commands', async () => {
+    await webhook({ edited_message: dmMessage('/vouchers remove 1').message });
+    expect(sends()).toEqual([]);
+    await webhook({ edited_message: dmMessage(link(JAN)).message });
+    expect(calls.some((c) => c.method === 'deleteMessage' && c.body.chat_id === nick.id)).toBe(true);
+    expect(await listLinks(env, GROUP)).toHaveLength(1);
+    expect(inbox()).not.toContain(JAN);
+  });
 
   it('is taken off the group and added, like a pasted one', async () => {
     await webhook(edited(`see ${link(JAN)}`));
@@ -769,10 +850,47 @@ describe('the Mini App', () => {
     expect(JSON.stringify(stale)).not.toContain(SG60);
   });
 
+  it('rejects future launches and locks links at the one-hour boundary', async () => {
+    await addLink(env, GROUP, nick, JAN);
+    expect((await call('vouchers', null, { age: -3600000 })).status).toBe(401);
+    const result = await call('vouchers', null, { age: 3600000 });
+    expect(result.vouchers.linksLocked).toBe(true);
+    expect(JSON.stringify(result)).not.toContain(JAN);
+  });
+
+  it('omits bearer URLs for spent, expired and unavailable links even on fresh launches', async () => {
+    await addLink(env, GROUP, nick, JUN);
+    const expired = await addLink(env, GROUP, nick, JAN);
+    const gone = await addLink(env, GROUP, nick, SG60);
+    sql.prepare('UPDATE voucher_links SET valid_end = ? WHERE id = ?').run(NOW - 1, expired.row.id);
+    sql.prepare("UPDATE voucher_links SET check_error = 'gone' WHERE id = ?").run(gone.row.id);
+    const result = await call('vouchers');
+    expect(result.vouchers.done).toHaveLength(2);
+    expect(result.vouchers.live).toHaveLength(1);
+    for (const id of [JUN, JAN, SG60]) expect(JSON.stringify(result)).not.toContain(id);
+  });
+
   it('lets no one outside the chat in, and never asks RedeemSG for them', async () => {
     const out = await call('vouchers', { link: link(SG60) }, { user: { id: 99, first_name: 'Eve' } });
     expect(out.status).toBe(403);
     expect(calls.filter((c) => c.redeem)).toEqual([]);
+  });
+
+  it('checks membership again even immediately after a successful request', async () => {
+    expect((await call('vouchers', { link: link(JAN) })).ok).toBe(true);
+    fetch.mockResolvedValueOnce(Response.json({ ok: true, result: { status: 'left' } }));
+    const out = await call('vouchers');
+    expect(out.status).toBe(403);
+    expect(JSON.stringify(out)).not.toContain(JAN);
+  });
+
+  it('blocks changes too when tracking is disabled', async () => {
+    const { row } = await addLink(env, GROUP, nick, JAN);
+    delete env.VOUCHER_KEY;
+    for (const op of ['remove', 'label', 'restore']) {
+      expect((await call(`vouchers/${row.id}/${op}`, { label: 'New' })).ok).toBe(false);
+    }
+    expect(await listLinks(env, GROUP)).toMatchObject([{ id: row.id, label: null }]);
   });
 
   it('needs Telegram’s own yes, not the roster, when Telegram is slow', async () => {
@@ -790,6 +908,15 @@ describe('the Mini App', () => {
     expect(history.ok).toBe(true);
     expect(history.history[0]).toMatchObject({ merchant: 'Neighbourhood Mart' });
     expect(JSON.stringify(history)).not.toMatch(/EXAMPLE STREET|000001|1A EXAMPLE/);
+  });
+
+  it('reports a failed refresh without losing the last confirmed amount', async () => {
+    await call('vouchers', { link: link(JAN) });
+    later(NOW + FORCE_FLOOR_MS);
+    redeemUp = false;
+    const result = await call('vouchers/refresh', {});
+    expect(result.message).toContain('last known');
+    expect(result.vouchers).toMatchObject({ checked: NOW, total: 1200, failing: 1 });
   });
 
   it('refuses a voucher link typed as a chore', async () => {

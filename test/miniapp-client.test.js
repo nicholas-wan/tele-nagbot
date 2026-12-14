@@ -55,6 +55,31 @@ async function opened() {
 beforeEach(() => { vi.useFakeTimers(); });
 afterEach(() => { vi.useRealTimers(); });
 
+it('sorts by remaining value and locks checkout on an open detail screen and its Back stack', async () => {
+  const page = await opened();
+  page.run(`
+    const sampleLink = (name, left) => ({
+      name, left, state: 'live', art: 'cdc', url: 'https://example.invalid/home',
+      urls: { heartland: 'https://example.invalid/heartland' },
+      heartland: { left, total: 5000 }, supermarket: { left: 0, total: 5000 }
+    });
+    voucherDeadline = Date.now() + 60000;
+    lastVouchers = { live: [sampleLink('Smaller', 100), sampleLink('Larger', 400)], done: [] };
+    go('vouchers', {data: lastVouchers}, false);
+  `);
+  expect(page.app.textContent).toMatch(/Larger.*Open Heartland.*Smaller/);
+  expect(page.app.textContent).not.toContain('Open Supermarket');
+  page.run(`
+    go('voucher', { v: {...lastVouchers.live[0]}, history: {items: []} });
+    voucherDeadline = Date.now() - 1;
+    openVoucher(state.v, false, 'heartland');
+  `);
+  expect(page.run('state.v.url')).toBeNull();
+  expect(page.run('state.v.urls')).toBeNull();
+  expect(page.run('trail[0].data.live.every(v => !v.url && !v.urls)')).toBe(true);
+  expect(page.app.textContent).toContain('Unlock Heartland');
+});
+
 it('offers a reload when the SDK stalls and never shows the unverified early response', async () => {
   const page = launch(vi.fn().mockResolvedValueOnce(Response.json(list)));
   await vi.advanceTimersByTimeAsync(12000);

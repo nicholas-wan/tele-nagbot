@@ -33,7 +33,7 @@ import { parentChoicesIn, setParent } from './nesting.js';
 import { chatReads } from './context.js';
 import { drawVoucherPin } from './voucher-pin.js';
 import {
-  addLink, refreshLinks, voucherBoard, removeLink, restoreLink, linkUrl, linkById, fetchGroup, redemptions,
+  activeLinksStatement, addLink, refreshLinks, voucherBoard, removeLink, restoreLink, linkUrl, linkById, fetchGroup, redemptions,
   vouchersReady, voucherIds, fmtDay, FRESH_MS, labelLink, cleanLabel, linkUrls,
 } from './vouchers.js';
 import { miniAppLink } from './miniapp-link.js';
@@ -113,7 +113,7 @@ function vouchersGate(env, chatId) {
   return {
     statements: [
       env.DB.prepare('SELECT user_id, username, first_name FROM members WHERE chat_id = ?').bind(chatId),
-      env.DB.prepare('SELECT * FROM voucher_links WHERE chat_id = ? AND removed_at IS NULL ORDER BY id').bind(chatId),
+      activeLinksStatement(env, chatId),
       env.DB.prepare('SELECT tz FROM settings WHERE chat_id = ?').bind(chatId),
     ],
     read: ([members, links, settings]) => ({
@@ -134,7 +134,8 @@ async function vouchersReply(env, rows, tz, { now = Date.now(), withLinks = fals
   const item = async (i) => {
     // The link's front page (url), and each kind's own page (urls), which
     // RedeemSG opens straight on that kind's vouchers.
-    const urls = withLinks ? await linkUrls(env, byId.get(i.id)) : null;
+    const spendable = (i.state === 'live' || i.state === 'ending') && i.error !== 'gone';
+    const urls = withLinks && spendable ? await linkUrls(env, byId.get(i.id)) : null;
     return {
       id: i.id, name: i.name, short: i.short, owner: i.showOwner ? i.owner : null, label: i.label, art: i.art, state: i.state,
       heartland: i.heartland, supermarket: i.supermarket, left: i.left, total: i.total,
@@ -560,17 +561,16 @@ const routes = [
   // Vouchers (vouchers.js). Every route here needs Telegram itself to say the
   // person is in the chat (strict: no roster fallback when it is slow).
   ['GET', /^vouchers$/, async ({ env, tz, gate, linkSession }) => {
-    if (!vouchersReady(env)) return json(VOUCHERS_OFF);
     return vouchersReply(env, gate.links, tz, { withLinks: linkSession });
   }, { gate: 'vouchers', strict: true }],
   ['POST', /^vouchers\/refresh$/, async ({ env, chatId, tz, gate, linkSession }) => {
-    if (!vouchersReady(env)) return json(VOUCHERS_OFF);
     const rows = await refreshLinks(env, chatId, { force: true, rows: gate.links });
     await later(env, () => drawVoucherPin(env, chatId, { rows }));
-    return vouchersReply(env, rows, tz, { withLinks: linkSession, message: 'Balances updated' });
+    const message = rows.some((row) => row.check_error)
+      ? 'Some balances could not be confirmed. Showing the last known amounts.' : 'Balances updated';
+    return vouchersReply(env, rows, tz, { withLinks: linkSession, message });
   }, { gate: 'vouchers', strict: true }],
   ['POST', /^vouchers$/, async ({ env, chatId, tz, user, body, linkSession }) => {
-    if (!vouchersReady(env)) return json(VOUCHERS_OFF);
     const ids = voucherIds({ text: String(body.link || '').slice(0, 500) });
     if (ids.length !== 1) return json({ ok: false, message: 'Paste one voucher link from RedeemSG.' });
     const res = await addLink(env, chatId, user, ids[0]);
@@ -592,7 +592,7 @@ const routes = [
   }, { gate: 'vouchers', strict: true }],
   ['POST', /^vouchers\/(\d+)\/restore$/, async ({ env, chatId, tz, match, linkSession }) => {
     const back = await restoreLink(env, chatId, match[1]);
-    if (!back) return json({ ok: false, message: 'Too late to take that back.' });
+    if (!back) return json({ ok: false, message: 'That undo expired or the voucher list is full.' });
     const rows = await refreshLinks(env, chatId, { maxAgeMs: Infinity });
     await later(env, () => drawVoucherPin(env, chatId, { rows }));
     return vouchersReply(env, rows, tz, { withLinks: linkSession, message: 'Restored' });
@@ -607,7 +607,6 @@ const routes = [
     return vouchersReply(env, rows, tz, { withLinks: linkSession, message: label ? `Named ${label}` : 'Name cleared' });
   }, { gate: 'vouchers', strict: true }],
   ['GET', /^vouchers\/(\d+)\/history$/, async ({ env, chatId, tz, match }) => {
-    if (!vouchersReady(env)) return json(VOUCHERS_OFF);
     const row = await linkById(env, chatId, match[1]);
     if (!row) return json({ ok: false, message: 'That link is already gone.' });
     const url = await linkUrl(env, row);
@@ -641,14 +640,16 @@ export async function handleMiniAppApi(request, env, path, now = Date.now(), ctx
   const chatId = chatFromStartParam(env, session.startParam);
   if (!chatId) return json({ ok: false, message: 'This link is not for a Nag-Bot household.' }, 403);
   const { user } = session;
-  const linkSession = Boolean(session.authDate) && now - session.authDate <= LINK_SESSION_MS;
+  const linkSession = Boolean(session.authDate) && now - session.authDate < LINK_SESSION_MS;
   for (const [method, pattern, handler, { chore = false, gate: kind = 'chore', strict = false } = {}] of routes) {
     const match = path.match(pattern);
     if (!match || request.method !== method) continue;
+    if (kind === 'vouchers' && !vouchersReady(env)) return json(VOUCHERS_OFF);
     // A voucher link typed into a chore's name would be drawn on the pinned
     // board for the whole group: only the Vouchers tab takes one.
+    const input = method === 'POST' ? readBody(request) : {};
     if (method === 'POST' && kind !== 'vouchers') {
-      const sent = await request.clone().text().catch(() => '');
+      const sent = JSON.stringify(await input);
       if (/voucher\.redeem\.gov\.sg/i.test(sent)) {
         return json({ ok: false, message: 'That’s a voucher link. Add it on the Vouchers tab instead, so it stays private.' });
       }
@@ -665,11 +666,11 @@ export async function handleMiniAppApi(request, env, path, now = Date.now(), ctx
       // A change's stickers (a Done's celebration) are read with them when
       // this isolate's copy is stale (chatReads).
       const context = method === 'POST' ? chatReads(env, chatId) : null;
-      const fromCache = !user.is_bot && cachedRole(env, chatId, user.id);
+      const fromCache = !strict && !user.is_bot && cachedRole(env, chatId, user.id);
       let [role, results, body] = await Promise.all([
-        user.is_bot ? 'none' : chatMemberRole(env, chatId, user.id),
+        user.is_bot ? 'none' : chatMemberRole(env, chatId, user.id, { fresh: strict }),
         env.DB.batch(context ? [...reads.statements, ...context.statements] : reads.statements),
-        method === 'POST' ? readBody(request) : {},
+        input,
       ]);
       if (context) context.prime(results.slice(reads.statements.length));
       const gate = reads.read(results.slice(0, reads.statements.length));

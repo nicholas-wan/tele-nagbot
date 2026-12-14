@@ -54,7 +54,7 @@ export const REDACTED = '[link removed]';
 // percent-encoded (a redirect link: "…?q=https%3A%2F%2Fvoucher…%2F<id>").
 const SLASH = '(?:\\/|%(?:25)*2F)';
 const LINK_IN_TEXT = new RegExp(
-  `(?:https?:\\/\\/)?voucher\\.redeem\\.gov\\.sg${SLASH}([A-Za-z0-9]{20,40})(?![A-Za-z0-9])\\S*`, 'gi');
+  `(?:https?:\\/\\/)?voucher\\.redeem\\.gov\\.sg${SLASH}([A-Za-z0-9]{20,40})(?![A-Za-z0-9])`, 'gi');
 
 // Every voucher id in a message: in its text or caption, and in a text_link
 // entity, whose URL is not part of the text at all.
@@ -92,7 +92,9 @@ export function redactVoucherLinks(value) {
 
 // Whether a stored update had a link taken out (a replay cannot add it).
 export function wasRedacted(msg) {
-  return Boolean(msg) && [msg.text, msg.caption].some((t) => String(t || '').includes(`${VOUCHER_HOST}/${REDACTED}`));
+  return Boolean(msg) && [msg.text, msg.caption,
+    ...(msg.entities || []).map((e) => e?.url), ...(msg.caption_entities || []).map((e) => e?.url),
+  ].some((t) => String(t || '').includes(`${VOUCHER_HOST}/${REDACTED}`));
 }
 
 // A link's page on RedeemSG. With a kind, the page opens straight on that
@@ -170,14 +172,18 @@ export async function hashId(env, id) {
 export function summarise(data) {
   const campaign = data && data.campaign;
   const vouchers = data && data.data && data.data.vouchers;
-  if (!campaign || !Array.isArray(vouchers)) return null;
+  if (!campaign || !Array.isArray(vouchers) || !vouchers.length) return null;
   const pot = () => ({ left: 0, total: 0, denoms: {} });
   const pots = { heartland: pot(), supermarket: pot() };
   let lastUsedAt = null;
   for (const v of vouchers) {
-    const cents = Math.round(Number(v && v.voucher_value) * 100);
-    if (!Number.isFinite(cents) || cents <= 0) continue;
-    const p = v.type === 'supermarket' ? pots.supermarket : pots.heartland;
+    // A false zero would stop every subsequent refresh and expiry reminder.
+    if (!KINDS.includes(v?.type) || !['unused', 'redeemed'].includes(v.state)) return null;
+    if (!['number', 'string'].includes(typeof v.voucher_value)) return null;
+    const raw = Number(v.voucher_value) * 100;
+    const cents = Math.round(raw);
+    if (!Number.isSafeInteger(cents) || cents <= 0 || Math.abs(raw - cents) > 1e-6) return null;
+    const p = pots[v.type];
     p.total += cents;
     if (v.state === 'unused') {
       p.left += cents;
@@ -188,6 +194,7 @@ export function summarise(data) {
   }
   const end = Date.parse(campaign.validity_end || '');
   const start = Date.parse(campaign.validity_start || '');
+  if (campaign.validity_end != null && !Number.isFinite(end)) return null;
   const prefix = campaign.features && campaign.features.categoryPrefix;
   return {
     campaignName: String(campaign.name || 'Vouchers').slice(0, 80),
@@ -230,6 +237,8 @@ export async function fetchGroup(id, { timeoutMs = 5000 } = {}) {
     res = await fetch(API + id, {
       headers: { Accept: 'application/json' },
       cache: 'no-store',
+      // Workers supports manual redirects. Treat any 3xx as a failed check below.
+      redirect: 'manual',
       signal: AbortSignal.timeout(timeoutMs),
     });
   } catch (e) {
@@ -265,10 +274,12 @@ const snapshotValues = (s, now) => [s.campaignName, s.prefix, s.validStart, s.va
   s.heartlandLeft, s.heartlandTotal, s.supermarketLeft, s.supermarketTotal,
   JSON.stringify(s.denoms), s.lastUsedAt, now, now];
 
+export const activeLinksStatement = (env, chatId) => env.DB.prepare(
+  'SELECT * FROM voucher_links WHERE chat_id = ? AND removed_at IS NULL ORDER BY id'
+).bind(chatId);
+
 export async function listLinks(env, chatId) {
-  const { results } = await env.DB.prepare(
-    'SELECT * FROM voucher_links WHERE chat_id = ? AND removed_at IS NULL ORDER BY id'
-  ).bind(chatId).all();
+  const { results } = await activeLinksStatement(env, chatId).all();
   return results || [];
 }
 
@@ -279,6 +290,10 @@ export async function linkById(env, chatId, id) {
 
 const ownerOf = (from) => String((from && (from.first_name || from.username)) || 'someone').slice(0, 40);
 
+// Check capacity in the write itself, including restores and simultaneous adds.
+const HAS_ROOM = '(SELECT COUNT(*) FROM voucher_links WHERE chat_id = ? AND removed_at IS NULL) < ?';
+const fullList = () => ({ ok: false, message: `That’s ${MAX_LINKS} links already. Remove a spent one first (/vouchers remove).` });
+
 // Adds a link for the household. Answers { ok, row, status } where status is
 // 'added' | 'restored' | 'already', or { ok: false, message }.
 export async function addLink(env, chatId, from, id, now = Date.now()) {
@@ -288,38 +303,29 @@ export async function addLink(env, chatId, from, id, now = Date.now()) {
   const existing = await env.DB.prepare('SELECT * FROM voucher_links WHERE chat_id = ? AND id_hash = ?')
     .bind(chatId, hash).first();
   if (existing && existing.removed_at == null) return { ok: true, status: 'already', row: existing };
-  if (!existing) {
-    const { count } = await env.DB.prepare(
-      'SELECT COUNT(*) AS count FROM voucher_links WHERE chat_id = ? AND removed_at IS NULL'
-    ).bind(chatId).first();
-    if (count >= MAX_LINKS) {
-      return { ok: false, message: `That’s ${MAX_LINKS} links already. Remove a spent one first (/vouchers remove).` };
-    }
-  }
+  const room = await env.DB.prepare(`SELECT ${HAS_ROOM} AS available`).bind(chatId, MAX_LINKS).first();
+  if (!room.available) return fullList();
   const got = await fetchGroup(id);
   if (got.error === 'gone') return { ok: false, message: 'RedeemSG doesn’t know that link. Check it and send it again.' };
   if (got.error) return { ok: false, message: 'Couldn’t reach RedeemSG just now. Send the link again in a minute.' };
   const s = got.summary;
-  if (existing) {
-    await env.DB.prepare(
-      `UPDATE voucher_links SET removed_at = NULL, added_by = ?, owner_name = ?, added_at = ?, nudged_days = NULL,
-       ${SNAPSHOT_COLUMNS} WHERE id = ?`
-    ).bind(from && from.id || null, ownerOf(from), now, ...snapshotValues(s, now), existing.id).run();
-    return { ok: true, status: 'restored', row: await linkById(env, chatId, existing.id) };
-  }
   const sealed = await encryptId(env, id, chatId);
   const res = await env.DB.prepare(
     `INSERT INTO voucher_links (chat_id, id_hash, id_enc, added_by, owner_name, added_at,
        campaign_name, campaign_prefix, valid_start, valid_end, heartland_left, heartland_total,
        supermarket_left, supermarket_total, denoms, last_used_at, checked_at, balance_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-     ON CONFLICT (chat_id, id_hash) DO NOTHING`
-  ).bind(chatId, hash, sealed, from && from.id || null, ownerOf(from), now, ...snapshotValues(s, now)).run();
-  if (!res.meta.changes) {
-    const row = await env.DB.prepare('SELECT * FROM voucher_links WHERE chat_id = ? AND id_hash = ?').bind(chatId, hash).first();
-    return { ok: true, status: 'already', row };
-  }
-  return { ok: true, status: 'added', row: await linkById(env, chatId, res.meta.last_row_id) };
+     SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE ${HAS_ROOM}
+     ON CONFLICT (chat_id, id_hash) DO UPDATE SET
+       removed_at = NULL, added_by = excluded.added_by, owner_name = excluded.owner_name,
+       id_enc = excluded.id_enc, added_at = excluded.added_at, nudged_days = NULL,
+       ${SNAPSHOT_COLUMNS} WHERE removed_at IS NOT NULL
+     RETURNING *`
+  ).bind(chatId, hash, sealed, from && from.id || null, ownerOf(from), now, ...snapshotValues(s, now),
+    chatId, MAX_LINKS, ...snapshotValues(s, now)).first();
+  if (res) return { ok: true, status: existing ? 'restored' : 'added', row: res };
+  const row = await env.DB.prepare('SELECT * FROM voucher_links WHERE chat_id = ? AND id_hash = ? AND removed_at IS NULL')
+    .bind(chatId, hash).first();
+  return row ? { ok: true, status: 'already', row } : fullList();
 }
 
 // A link that can no longer change: everything spent, or past its last day.
@@ -343,37 +349,21 @@ export async function refreshLinks(env, chatId, { maxAgeMs = FRESH_MS, force = f
   };
   const stale = rows.filter(due);
   if (!stale.length) return rows;
-  await Promise.all(stale.map(async (row) => {
-    let id;
-    try {
-      id = await decryptId(env, row.id_enc, row.chat_id);
-    } catch {
-      console.log(`voucher link ${row.id} could not be decrypted (VOUCHER_KEY changed?)`);
-      row.check_error = 'key';
-      return;
-    }
-    const got = await fetchGroup(id);
-    if (got.error) {
-      // Stamped as checked too, so a RedeemSG outage is not asked about on
-      // every look; the error is shown beside the last good balance.
-      row.check_error = got.error;
-      row.checked_at = now;
-      await env.DB.prepare('UPDATE voucher_links SET check_error = ?, checked_at = ? WHERE id = ?')
-        .bind(got.error, now, row.id).run();
-      return;
-    }
-    const values = snapshotValues(got.summary, now);
-    await env.DB.prepare(`UPDATE voucher_links SET ${SNAPSHOT_COLUMNS} WHERE id = ?`).bind(...values, row.id).run();
-    Object.assign(row, {
-      campaign_name: got.summary.campaignName, campaign_prefix: got.summary.prefix,
-      valid_start: got.summary.validStart, valid_end: got.summary.validEnd,
-      heartland_left: got.summary.heartlandLeft, heartland_total: got.summary.heartlandTotal,
-      supermarket_left: got.summary.supermarketLeft, supermarket_total: got.summary.supermarketTotal,
-      denoms: JSON.stringify(got.summary.denoms), last_used_at: got.summary.lastUsedAt,
-      checked_at: now, balance_at: now, check_error: null,
-    });
+  const writes = await Promise.all(stale.map(async (row) => {
+    const id = await decryptId(env, row.id_enc, row.chat_id).catch(() => null);
+    if (!id) console.log(`voucher link ${row.id} could not be decrypted (VOUCHER_KEY changed?)`);
+    const got = id ? await fetchGroup(id) : { error: 'key' };
+    // A slow response must never undo a later check or revive a removed link.
+    const guard = 'WHERE id = ? AND chat_id = ? AND removed_at IS NULL AND (checked_at IS NULL OR checked_at < ?)';
+    return got.error
+      ? env.DB.prepare(`UPDATE voucher_links SET check_error = ?, checked_at = ? ${guard}`)
+        .bind(got.error, now, row.id, chatId, now)
+      : env.DB.prepare(`UPDATE voucher_links SET ${SNAPSHOT_COLUMNS} ${guard}`)
+        .bind(...snapshotValues(got.summary, now), row.id, chatId, now);
   }));
-  return rows;
+  // Commit and read the current list in one trip, including concurrent removals.
+  const results = await env.DB.batch([...writes, activeLinksStatement(env, chatId)]);
+  return results.at(-1).results || [];
 }
 
 // Removed links stay a day for Undo, then the encrypted id is gone for good.
@@ -386,8 +376,8 @@ export async function removeLink(env, chatId, id, now = Date.now()) {
 
 export async function restoreLink(env, chatId, id, now = Date.now()) {
   const res = await env.DB.prepare(
-    'UPDATE voucher_links SET removed_at = NULL WHERE id = ? AND chat_id = ? AND removed_at > ?'
-  ).bind(Number(id), chatId, now - DAY).run();
+    `UPDATE voucher_links SET removed_at = NULL WHERE id = ? AND chat_id = ? AND removed_at > ? AND ${HAS_ROOM}`
+  ).bind(Number(id), chatId, now - DAY, chatId, MAX_LINKS).run();
   return res.meta.changes > 0;
 }
 

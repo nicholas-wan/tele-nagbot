@@ -109,8 +109,9 @@ async function handleMemberDm(env, update, chat) {
     }
     return answerCallback(env, cb.id, '');
   }
-  const msg = update.message;
+  const msg = update.message || update.edited_message;
   if (!msg || !(msg.text || msg.caption)) return;
+  if (update.edited_message && !hasVoucherLink(msg) && !wasRedacted(msg)) return;
   const command = (msg.text || '').match(/^\/(\w+)(?:@\w+)?\s*([\s\S]*)$/);
   const name = command ? command[1].toLowerCase() : null;
   if (VOUCHER_COMMANDS.has(name) || hasVoucherLink(msg) || wasRedacted(msg)) {

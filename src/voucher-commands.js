@@ -148,7 +148,7 @@ export function pastedLink(env, place, msg) {
 export async function cmdVouchers(env, place, args, msg) {
   const [word, ...rest] = String(args || '').trim().split(/\s+/);
   const sub = (word || '').toLowerCase();
-  if (sub === 'add' || voucherIds(msg).length) return addFrom(env, place, msg);
+  if (sub === 'add' || voucherIds(msg).length || wasRedacted(msg)) return addFrom(env, place, msg);
   // The command itself carries nothing secret; it goes as any command does.
   await dropLinkMessage(env, place, msg);
   if (!vouchersReady(env)) return place.send(NOT_READY);
@@ -212,8 +212,9 @@ export async function handleVoucherCallback(env, cb, place) {
   const ref = callbackRef(cb);
   const undo = data.match(/^vu:(\d+)$/);
   if (undo) {
+    if (!vouchersReady(env)) return answerCallback(env, cb.id, 'Voucher tracking is off.');
     const back = await restoreLink(env, place.chatId, undo[1]);
-    await answerCallback(env, cb.id, back ? 'Restored' : 'Too late to undo');
+    await answerCallback(env, cb.id, back ? 'Restored' : 'Undo expired or the voucher list is full.');
     if (back) await drawVoucherPin(env, place.chatId);
     if (back) await editRef(env, place.ctx, cb.message.chat.id, ref, '↩️ Restored. /vouchers shows it again.', { inline_keyboard: [[okButton()]] });
     return;

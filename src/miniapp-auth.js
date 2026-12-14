@@ -69,7 +69,7 @@ export async function verifyInitData(env, raw, now = Date.now()) {
   const fields = Object.fromEntries(params);
   if (!sameHex(await signInitData(env.BOT_TOKEN, fields), hash.toLowerCase())) return null;
   const authDate = Number(fields.auth_date) * 1000;
-  if (!authDate || now - authDate > INIT_DATA_MAX_AGE_MS) return null;
+  if (!Number.isSafeInteger(authDate) || authDate <= 0 || authDate > now + 60000 || now - authDate > INIT_DATA_MAX_AGE_MS) return null;
   let user;
   try {
     user = JSON.parse(fields.user || 'null');

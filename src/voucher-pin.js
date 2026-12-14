@@ -28,6 +28,8 @@ export function voucherPinHtml(board, now, tz) {
     const ends = i.validEnd != null ? ` · ends ${fmtDay(i.validEnd, tz)}` : '';
     lines.push(`${i.state === 'ending' ? '⏳' : '▪️'} <b>${esc(i.short)}</b>${who}: <b>${dollars(i.left)}</b>${ends}`);
     lines.push(`      ${amount('🎫 Heartland', i.heartland)} · ${amount('🛒', i.supermarket)}`);
+    if (i.error === 'gone') lines.push('      ⚠️ Link unavailable. Showing the last known balance.');
+    else if (i.error) lines.push('      ⚠️ Balance could not be confirmed.');
   }
   for (const i of board.done) {
     const why = i.state === 'expired' ? 'expired' : 'spent';
@@ -35,10 +37,10 @@ export function voucherPinHtml(board, now, tz) {
   }
   // With its date: the pin is read for days, and "9:00 am" alone said the
   // same thing the morning after. The time is of RedeemSG's last answer.
-  const clock = new Intl.DateTimeFormat('en-SG', { timeZone: tz, day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })
-    .format(new Date(board.oldestCheck || now));
-  const failing = board.errors ? ' · couldn’t reach RedeemSG since' : '';
-  lines.push('', `<i>Checked ${clock}${failing}. Links: 🐾 Vouchers, or /vouchers.</i>`);
+  const checked = board.oldestCheck == null ? '' : 'Checked ' + new Intl.DateTimeFormat('en-SG', {
+    timeZone: tz, day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit',
+  }).format(new Date(board.oldestCheck)) + '. ';
+  lines.push('', `<i>${checked}Use /vouchers for private links.</i>`);
   return lines.join('\n');
 }
 

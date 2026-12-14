@@ -328,13 +328,13 @@ export async function sendVoucherReminders(env, now, chats = null) {
       if (p.h !== 9 || p.mi >= VOUCHER_WINDOW_MIN) continue;
       // Links spent or expired a month ago leave the list by themselves.
       const retired = await retireSettled(env, chatId, now);
-      const rows = await listLinks(env, chatId);
+      let rows = await listLinks(env, chatId);
       if (!rows.length) {
         // The last links just went: the pin goes with them.
         if (retired) await drawVoucherPin(env, chatId, { rows, now });
         continue;
       }
-      await refreshLinks(env, chatId, { rows, maxAgeMs: 6 * 3600000, retryErrors: true, now });
+      rows = await refreshLinks(env, chatId, { rows, maxAgeMs: 6 * 3600000, retryErrors: true, now });
       // The pin's days-left change overnight: redrawn every morning.
       await drawVoucherPin(env, chatId, { rows, now });
       const board = voucherBoard(rows, now, tz);

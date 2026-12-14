@@ -419,59 +419,60 @@ const sdkReady = new Promise((resolve) => {
      RedeemSG's own tiles: a teal ticket for CDC vouchers, an amber trolley
      for supermarket ones. Text never sits on the amber. Spent and expired
      links drop to a struck-through list at the bottom. */
-  .vtotal { display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; margin: 2px 4px 14px; }
-  .vtotal b { display: block; font-size: 32px; line-height: 1.1; font-weight: 700; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
-  .vtotal .what { color: var(--hint); font-size: 14px; }
-  .vtotal .when { color: var(--hint); font-size: 14px; text-align: right; padding-bottom: 3px; }
-  .vtotal .when.alert { color: var(--alert); font-weight: 600; }
+  .vtools, .vfoot { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+  .vtools { margin: -8px 4px 4px; font-size: 13px; color: var(--hint); }
+  .vtools button { display: flex; align-items: center; gap: 5px; min-height: 44px; border: none; padding: 0; font-size: 14px; font-weight: 600; color: var(--link); background: none; cursor: pointer; }
+  .vtools svg, .vopen svg { width: 16px; height: 16px; stroke: currentColor; stroke-width: 2; fill: none; stroke-linecap: round; stroke-linejoin: round; }
+  .vfoot { border-top: 1px solid var(--separator); color: var(--hint); font-size: 14px; }
+  .vfoot button { display: flex; align-items: center; gap: 7px; min-height: 44px; color: var(--link); border: 0; background: none; padding: 0; cursor: pointer; font-weight: 600; }
+  .vfoot b { color: var(--text); font-size: 16px; }
   .vcard { background: var(--section); border-radius: var(--radius); padding: 12px var(--pad) 4px; }
   .vcard + .vcard { margin-top: 12px; }
-  .vhead { display: flex; align-items: center; gap: 10px; min-height: 32px; }
+  .vhead { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; min-height: 32px; }
   .vart { flex: none; display: block; width: auto; height: 30px; }
   .vart.sg60 { height: 24px; }
   .vhead .vends { margin-left: auto; }
   .vname { font-weight: 600; font-size: 17px; margin: 8px 0 0; overflow-wrap: anywhere; }
-  .vowner { color: var(--hint); font-size: 14px; margin-top: 1px; }
+  .vowner { overflow-wrap: anywhere; color: var(--hint); font-size: 14px; margin-top: 1px; }
   .vends {
     flex: none; font-size: 13px; font-weight: 600; padding: 4px 10px; border-radius: 999px; white-space: nowrap;
     background: color-mix(in srgb, var(--hint) 14%, transparent); color: var(--hint);
   }
   .vends.ending { background: color-mix(in srgb, var(--alert) 15%, transparent); color: var(--alert); }
   .vends.urgent { background: color-mix(in srgb, var(--danger) 15%, transparent); color: var(--danger); }
-  .vpot { position: relative; display: flex; align-items: center; gap: var(--gap); padding: 11px 0; }
-  .vpot + .vpot::before {
-    content: ""; position: absolute; top: 0; right: 0; left: calc(40px + var(--gap));
-    height: 1px; transform: scaleY(0.5); background: var(--separator);
-  }
-  .vname + .vpot, .vowner + .vpot, .vcard > .note + .vpot { margin-top: 4px; }
+  .vpots { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 10px; margin: 14px 0 10px; }
+  .vpot { display: flex; flex-direction: column; min-width: 0; }
   .vtile { flex: none; width: 40px; height: 40px; border-radius: 10px; display: grid; place-items: center; }
   .vtile img { display: block; width: 24px; height: auto; }
   .vtile.heartland { background: #20a1a9; }
   .vtile.supermarket { background: #e5a500; }
-  .vpot .main { flex: 1; min-width: 0; }
-  .vpot .line { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
-  .vpot .kind { font-weight: 500; }
-  .vpot .amt { font-weight: 700; font-size: 17px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .vpot .kind { display: flex; align-items: center; gap: 6px; font-size: 14px; font-weight: 600; }
+  .vpot .vtile { width: 28px; height: 28px; border-radius: 8px; }
+  .vpot .vtile img { width: 18px; }
+  .vpot .amt { font-size: 24px; font-weight: 650; font-variant-numeric: tabular-nums; margin-top: 7px; }
   .vpot .of { color: var(--hint); font-size: 13px; font-weight: 400; }
-  .vbar { height: 5px; margin: 6px 0 5px; border-radius: 3px; overflow: hidden; background: color-mix(in srgb, var(--hint) 18%, transparent); }
-  .vbar span { display: block; height: 100%; border-radius: inherit; }
-  .vpot.heartland .vbar span { background: #20a1a9; }
-  .vpot.supermarket .vbar span { background: #e5a500; }
-  .vden { color: var(--hint); font-size: 13px; font-variant-numeric: tabular-nums; }
-  .vpot.zero .vtile { filter: grayscale(1); opacity: 0.4; }
-  .vpot.zero .kind, .vpot.zero .amt { color: var(--hint); text-decoration: line-through; font-weight: 500; }
-  .vacts { display: flex; gap: 8px; padding: 6px 0 12px; }
-  .vacts button {
-    flex: 1; min-height: 42px; border: 0; border-radius: 10px; cursor: pointer; font-weight: 600; font-size: 15px;
-    background: color-mix(in srgb, var(--accent) var(--tint), transparent); color: var(--accent);
+  .vbar { height: 4px; border-radius: 4px; overflow: hidden; background: color-mix(in srgb, var(--hint) 18%, transparent); margin: 4px 0 6px; }
+  .vbar span { display: block; height: 100%; border-radius: inherit; background: var(--pot-color); }
+  .vpot.heartland { --pot-color: #20a1a9; --button: #08767b; --ink: white; }
+  .vpot.supermarket { --pot-color: #e5a500; --button: #ffcc55; --ink: #392806; }
+  .vden { color: color-mix(in srgb, var(--text) 24%, var(--hint)); font-size: 13px; margin-bottom: 12px; }
+  .vpot.zero .vtile { filter: grayscale(1); opacity: .55; }
+  .vpot.zero .kind, .vpot.zero .amt { color: var(--hint); }
+  .vopen, .vempty {
+    display: flex; align-items: center; justify-content: center; gap: 5px; min-height: 46px;
+    border: 0; border-radius: 11px; font-size: 14px; font-weight: 600; margin-top: auto; padding: 6px 3px;
   }
-  .vacts button.go { background: var(--accent); color: var(--accent-text); white-space: nowrap; padding: 0 6px; }
-  /* The Open row (one button per kind with money left) sits over History. */
-  .vacts.open { padding-bottom: 8px; }
-  .vacts.open + .vacts { padding-top: 0; }
-  .vacts.bare { padding: 16px 0 0; }
-  .vacts button:active { opacity: 0.75; }
-  .row.vused { text-align: left; }
+  .vopen { cursor: pointer; background: var(--button); color: var(--ink); scroll-margin-top: 75px; }
+  .vopen:hover { filter: brightness(1.08); }
+  .vopen:active { filter: brightness(.9); }
+  .vempty { background: color-mix(in srgb, var(--hint) 10%, transparent); color: var(--hint); }
+  @media (max-width: 380px) {
+    .vpots { gap: 8px; }
+    .vpot .kind, .vopen { font-size: 13px; }
+    .vden { font-size: 12px; }
+    .vopen svg { display: none; }
+  }
+  @media (max-width: 304px) { .vpots { grid-template-columns: 1fr; } }
   .row.vused .vart { height: 22px; width: 58px; object-fit: contain; object-position: left center; filter: grayscale(1); opacity: 0.5; }
   .row.vused .title { color: var(--hint); font-weight: 500; text-decoration: line-through; }
   .row.vused { --sep: calc(var(--pad) + 58px + var(--gap)); }
@@ -483,7 +484,6 @@ const sdkReady = new Promise((resolve) => {
   .vhero .vart { height: 44px; }
   .vhero .vart.sg60 { height: 34px; }
   .empty .vart { height: 56px; margin: 0 auto 16px; }
-  @media (hover: hover) { .vacts button:hover { filter: brightness(1.06); } }
 </style>
 </head>
 <body>
@@ -521,6 +521,8 @@ function connectTelegram() {
 // Line icons for actions, drawn in the action's colour (Telegram's own menus
 // use line icons; the chores keep their emoji). Fixed strings, never data.
 const ICONS = {
+  reload: '<path d="M20 11a8 8 0 1 0-2 6M20 4v7h-7"/>',
+  external: '<path d="M9 5H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4M13 3h8v8M21 3 10 14"/>',
   done: '<circle cx="12" cy="12" r="9"/><path d="M8 12.4l2.7 2.7L16.2 9.6"/>',
   together: '<circle cx="9" cy="8.5" r="3.1"/><path d="M3.6 19c.6-3.1 2.7-4.9 5.4-4.9s4.8 1.8 5.4 4.9"/><path d="M15.2 5.6a3 3 0 0 1 0 5.8M17 14.4c1.9.5 3.1 2 3.5 4.4"/>',
   person: '<circle cx="12" cy="8.3" r="3.5"/><path d="M5.6 19.5c.7-3.6 3.2-5.6 6.4-5.6s5.7 2 6.4 5.6"/>',
@@ -680,6 +682,7 @@ async function request(method, path, body) {
       });
     }
     const { data, status } = response;
+    if (data?.vouchers && (data.vouchers.linksLocked || Date.now() >= voucherDeadline)) lockVoucherLinks(data.vouchers);
     if (status === 401 || status === 403) {
       return { status, ok: false, message: data?.message || 'Reopen the app from the pinned board.' };
     }
@@ -750,6 +753,8 @@ async function run(button, work, { silent = false } = {}) {
 function blockedBy(result) {
   if (state.screen === 'blocked') return true;
   if (result.status === 401 || result.status === 403) {
+    lockVoucherLinks();
+    lastVouchers = null;
     trail = [];
     go('blocked', { message: result.message }, false);
     return true;
@@ -1793,6 +1798,31 @@ async function save(button) {
 // never shown as text or kept anywhere on the page but the button.
 let lastVouchers = null;
 let voucherSeq = 0;
+// The server enforces LINK_SESSION_MS on every response. Also retire links
+// already delivered to this page, including the detail screen and Back stack.
+let voucherDeadline = 0;
+function lockVoucherLinks(board = lastVouchers) {
+  const clear = (v) => { v.url = null; v.urls = null; };
+  const lock = (data) => {
+    if (!data) return;
+    data.linksLocked = true;
+    [...data.live, ...data.done].forEach(clear);
+  };
+  lock(board);
+  for (const entry of [state, ...trail]) {
+    if (entry.screen === 'vouchers') lock(entry.data);
+    if (entry.screen === 'voucher') {
+      entry.locked = true;
+      clear(entry.v);
+    }
+  }
+}
+function expireVoucherLinks() {
+  if (!inTelegram || Date.now() < voucherDeadline) return false;
+  lockVoucherLinks();
+  if (state.screen === 'vouchers' || state.screen === 'voucher') render();
+  return true;
+}
 const money = (cents) => {
   const c = Math.max(0, Math.round(Number(cents) || 0));
   return `$${(c / 100).toLocaleString('en-SG', c % 100 ? { minimumFractionDigits: 2, maximumFractionDigits: 2 } : {})}`;
@@ -1817,17 +1847,21 @@ const potTile = (kind) => h('span', { class: `vtile ${kind}`, 'aria-hidden': 'tr
   h('img', { src: POTS[kind].icon, alt: '', width: POTS[kind].width, height: POTS[kind].height }));
 const notes = (list) => (list || []).map((d) => `${d.count} × ${money(d.cents)}`).join(' · ');
 
-function pot(kind, p) {
-  const zero = !p.left;
-  const share = p.total ? Math.max(zero ? 0 : 3, Math.round((p.left / p.total) * 100)) : 0;
-  return h('div', { class: `vpot ${kind}${zero ? ' zero' : ''}` },
-    potTile(kind),
-    h('div', { class: 'main' },
-      h('div', { class: 'line' },
-        h('span', { class: 'kind' }, POTS[kind].label),
-        h('span', null, h('span', { class: 'amt' }, money(p.left)), h('span', { class: 'of' }, ` of ${money(p.total)}`))),
-      h('div', { class: 'vbar', 'aria-hidden': 'true' }, h('span', { style: `width: ${share}%` })),
-      h('div', { class: 'vden' }, zero ? 'All used' : notes(p.denoms))));
+function pot(kind, v, locked) {
+  const p = v[kind];
+  const live = v.state === 'live' || v.state === 'ending';
+  const share = p.total ? Math.min(100, Math.round(p.left / p.total * 100)) : 0;
+  const label = POTS[kind].label;
+  return h('div', { class: `vpot ${kind}${p.left ? '' : ' zero'}` },
+    h('div', { class: 'kind' }, potTile(kind), label),
+    h('div', { class: 'amt' }, money(p.left), h('span', { class: 'of' }, ` of ${money(p.total)}`)),
+    h('div', { class: 'vbar', 'aria-hidden': 'true' }, h('span', { style: `width: ${share}%` })),
+    h('div', { class: 'vden' }, p.left ? notes(p.denoms) : ''),
+    !live ? null : !p.left || v.error === 'gone'
+      ? h('span', { class: 'vempty' }, p.left ? 'Unavailable' : 'All used')
+      : h('button', { class: 'vopen', type: 'button', onclick: () => openVoucher(v, locked, kind),
+          'aria-label': `${locked ? 'Unlock' : 'Open'} ${label}, ${money(p.left)} left, ${v.name} ${v.owner || ''}`.trim() },
+        locked ? `Unlock ${label}` : `Open ${label}`, locked ? null : svg('external')));
 }
 
 function endsChip(v) {
@@ -1844,24 +1878,12 @@ function voucherCard(v, locked, { actions = true } = {}) {
     h('div', { class: 'vhead' }, art(v.art), endsChip(v)),
     h('div', { class: 'vname' }, v.name),
     sub ? h('div', { class: 'vowner' }, sub) : null,
-    v.error === 'gone' ? h('div', { class: 'note', style: 'margin: 6px 0 0' }, 'RedeemSG no longer knows this link.') : null,
-    pot('heartland', v.heartland),
-    pot('supermarket', v.supermarket),
-    actions ? [openRow(v, locked),
-      h('div', { class: 'vacts' }, h('button', { type: 'button', onclick: () => openVoucherScreen(v) }, 'History'))] : null);
-}
-
-// The Open buttons: one for each kind with money left, each going straight to
-// that kind's vouchers on RedeemSG (asked for 14 Dec 2026: one Open landed on
-// the link's front page, with the kind still to pick at the till). A locked
-// page says so on the button, before the tap.
-function openRow(v, locked, extra = '') {
-  const row = (buttons) => h('div', { class: `vacts open ${extra}`.trim() }, buttons);
-  if (locked) {
-    return row([h('button', { class: 'go', type: 'button', onclick: () => openVoucher(v, true) }, '🔒 Unlock')]);
-  }
-  return row(['heartland', 'supermarket'].filter((kind) => v[kind].left > 0).map((kind) =>
-    h('button', { class: 'go', type: 'button', onclick: () => openVoucher(v, false, kind) }, `Open ${POTS[kind].label}`)));
+    v.error ? h('div', { class: 'note', role: 'status' }, v.error === 'gone'
+      ? 'Link unavailable. Last known balance shown.' : 'Balance unconfirmed. Check RedeemSG before paying.') : null,
+    h('div', { class: 'vpots' }, pot('heartland', v, locked), pot('supermarket', v, locked)),
+    actions ? h('div', { class: 'vfoot' },
+      h('span', null, h('b', null, money(v.left)), ' left'),
+      h('button', { type: 'button', onclick: () => openVoucherScreen(v) }, 'History & settings', chevron(false))) : null);
 }
 
 function usedRow(v) {
@@ -1902,30 +1924,23 @@ function vouchers() {
         h('div', null, 'Add the link from your CDC or SG60 Vouchers SMS. The cats watch what’s left and when it ends.')),
       h('button', { class: 'primary', onclick: openVoucherAdd }, 'Add voucher link')];
   }
-  const when = d.ending
-    ? `${d.ending === 1 ? '1 link ends' : `${d.ending} links end`} ${d.endingDays === 0 ? 'today' : d.endingDays === 1 ? 'tomorrow' : `in ${d.endingDays} days`}`
-    : null;
+  // The pin and expiry reminders retain their date order. Sort a copy for checkout.
+  const unspent = [...d.live].sort((a, b) => b.left - a.left);
   return [top,
     state.stale || d.failing ? h('div', { class: 'banner stale', role: 'status' },
-      h('span', null, 'Couldn’t reach RedeemSG. Showing the last balances.'),
-      h('button', { onclick: (event) => run(event.currentTarget, () => refreshVouchers(true)) }, 'Retry')) : null,
-    h('div', { class: 'vtotal' },
-      h('div', null, h('b', null, money(d.total)), h('span', { class: 'what' }, 'left to spend')),
-      h('span', { class: when ? 'when alert' : 'when' }, when || checkedText(d.checked))),
-    d.live.map((v) => voucherCard(v, d.linksLocked)),
-    d.done.length ? [h('div', { class: 'label' }, 'Used up'), h('div', { class: 'section' }, d.done.map(usedRow))] : null,
-    h('div', { class: 'note', style: 'margin-top: 14px' }, [
-      when ? checkedText(d.checked) : null,
-      d.linksLocked ? 'Links lock an hour after this page opens. Unlock opens it afresh.'
-        : 'Each Open goes straight to that kind’s vouchers on RedeemSG, to pick and show the QR code.',
-    ].filter(Boolean).join(' · ')),
+      'Some balances could not be confirmed. Showing the last known amounts.') : null,
+    unspent.length ? h('div', { class: 'vtools' },
+      h('span', null, checkedText(d.checked)),
+      h('button', { type: 'button', onclick: (event) => run(event.currentTarget, () => refreshVouchers(true)) },
+        svg('reload'), state.stale || d.failing ? 'Retry' : 'Refresh')) : null,
+    unspent.map((v) => voucherCard(v, d.linksLocked)),
+    d.done.length ? [h('div', { class: 'label' }, 'Spent or expired'), h('div', { class: 'section' }, d.done.map(usedRow))] : null,
   ];
 }
 
 // One link's own screen: its card, Open, what was spent where, and Remove.
 function voucher() {
   const v = state.v;
-  const live = v.state === 'live' || v.state === 'ending';
   const history = state.history;
   const spend = (item) => h('div', { class: 'row spend' }, potTile(item.kind),
     h('div', { class: 'main' },
@@ -1935,7 +1950,6 @@ function voucher() {
   return [
     header(v.short || v.name),
     voucherCard(v, state.locked, { actions: false }),
-    live ? openRow(v, state.locked, 'bare') : null,
     h('div', { class: 'label' }, 'Spent'),
     history == null ? bones(3, 'action')
       : history.error ? h('div', { class: 'note', role: 'alert' }, history.error)
@@ -2022,7 +2036,7 @@ async function saveVoucher(button) {
 
 function openVoucher(v, locked, kind = null) {
   haptic('tap');
-  if (locked || !v.url) {
+  if (expireVoucherLinks() || locked || !v.url) {
     // Opening the Mini App's own link starts it again with a fresh sign-in,
     // which is all a locked page needs.
     const reopen = lastVouchers && lastVouchers.reopen;
@@ -2134,6 +2148,8 @@ async function refreshVouchers(loud) {
     return;
   }
   showVoucherData(result.vouchers);
+  if (loud && state.screen === 'vouchers') toast(result.vouchers.live.some((v) => v.error)
+    ? 'Some balances are unconfirmed' : checkedText(result.vouchers.checked));
 }
 
 // ---- Start
@@ -2148,7 +2164,12 @@ async function start() {
       h('button', { class: 'primary', onclick: () => location.reload() }, 'Try again'));
     return;
   }
-  if (inTelegram) connectTelegram();
+  if (inTelegram) {
+    const signedAt = Number(new URLSearchParams(tg.initData).get('auth_date')) * 1000;
+    voucherDeadline = Number.isFinite(signedAt) ? signedAt + 3600000 : 0;
+    if (voucherDeadline > Date.now()) setTimeout(expireVoucherLinks, voucherDeadline - Date.now());
+    connectTelegram();
+  }
   render();
   if (!inTelegram && !preview) {
     window.earlyFetch = null;
@@ -2167,6 +2188,7 @@ async function start() {
 // what the other housemate has done since: the screen freshens quietly.
 let freshened = 0;
 function freshen() {
+  if (!document.hidden) expireVoucherLinks();
   if (document.hidden || Date.now() - freshened < 2000) return;
   freshened = Date.now();
   if (state.screen === 'list') refreshList();
