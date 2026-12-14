@@ -27,8 +27,10 @@ the reasoning behind the bot's behaviour is in [design.md](design.md).
 Bindings: D1 as `DB`, Workers AI as `AI`, `public/` as static assets. Each
 chat's timezone is stored in `settings` and defaults to `Asia/Singapore`.
 
-Secrets: `BOT_TOKEN`, `WEBHOOK_SECRET` (Telegram's header only) and
-`ADMIN_SECRET`. Keep local copies in `.dev.vars` (gitignored, and what
+Secrets: `BOT_TOKEN`, `WEBHOOK_SECRET` (Telegram's header only),
+`ADMIN_SECRET` and `VOUCHER_KEY` (any random string of 16+ characters; it
+encrypts the voucher links at rest, and without it voucher tracking stays off.
+Changing it makes every stored link unreadable: they have to be added again). Keep local copies in `.dev.vars` (gitignored, and what
 `wrangler dev` reads) rather than `%TEMP%`, which Windows cleans up. `/setup`
 refuses to register a webhook while `WEBHOOK_SECRET` is unset: a secretless
 webhook would fail the header check on every delivery.
@@ -77,12 +79,34 @@ All `POST`, with `Authorization: Bearer <ADMIN_SECRET>`.
 | `/admin?board` | Rebuilds and re-pins the board, and redraws the quick log pad |
 | `/admin?stickers&chat=<id>` | Lists sticker tags |
 | `/admin?stickerimg=N&chat=<id>` | Fetches one sticker image |
+| `/admin?vouchers[&draw]` | Whether this Worker can reach RedeemSG (asks about a made-up id; `reachable: true` means the API answered), and whether `VOUCHER_KEY` is set. `&draw` also draws each chat's voucher pin |
 
 - `?board` redraws the quick log pad too (sending it again if it was deleted), and spares it on the walk (unpinned, not deleted, never re-pinned: the pad is not a pin since 30 Nov 2026). It walks the pin stack because `getChat` only reports the topmost pin, and stops at the first pinned message a human *authored* (`pinned_message.from` is the author, not whoever pinned it — a bot message a human pinned is treated as the bot's). Telegram can serve a cached `getChat` right after an unpin, so a duplicate may survive a run — re-run it, or unpin by hand. `unpinAllChatMessages` is the guaranteed fix but destroys every pin in the group.
 
 ## Migrations
 
-- Migrations live in `migrations/`, with the resulting schema mirrored in `schema.sql`. **Run `npm run db:migrate` before any deploy that adds one** — the Worker expects the schema it ships with, and a missing `webhook_updates` table turns every webhook into a 503. `0002_nested_chores.sql` adds `reminders.parent_id`; every Done reads it, so it must be applied before the Worker that uses it. `0001_adversarial_review.sql` repairs duplicate per-chat chore numbers (preserving the first owner), enforces uniqueness, and creates the webhook inbox. `0003_hot_path_indexes.sql` adds indexes only (a chore's live firing, the cron's expiry clause, a sent message by id), so the Worker runs with or without it. `0004_quick_taps.sql` adds the quick log pad's `quick_taps` table and `settings.quick_msg_id`; `/quick` and every pad tap read them, so apply it before the Worker that uses it. The live `nagbot-eu` has all four applied (0001 on 27 Sep, 0002 on 6 Nov, 0003 on 8 Nov, 0004 on 15 Nov 2026, tracked in `d1_migrations`); nothing is pending.
+- Migrations live in `migrations/`, with the resulting schema mirrored in `schema.sql`. **Run `npm run db:migrate` before any deploy that adds one** — the Worker expects the schema it ships with, and a missing `webhook_updates` table turns every webhook into a 503. `0002_nested_chores.sql` adds `reminders.parent_id`; every Done reads it, so it must be applied before the Worker that uses it. `0001_adversarial_review.sql` repairs duplicate per-chat chore numbers (preserving the first owner), enforces uniqueness, and creates the webhook inbox. `0003_hot_path_indexes.sql` adds indexes only (a chore's live firing, the cron's expiry clause, a sent message by id), so the Worker runs with or without it. `0004_quick_taps.sql` adds the quick log pad's `quick_taps` table and `settings.quick_msg_id`; `/quick` and every pad tap read them, so apply it before the Worker that uses it. `0005_voucher_links.sql` adds the `voucher_links` table (14 Dec 2026); only the voucher commands and the cron's voucher step read it. The live `nagbot-eu` has 0001 to 0004 applied (0001 on 27 Sep, 0002 on 6 Nov, 0003 on 8 Nov, 0004 on 15 Nov 2026, tracked in `d1_migrations`); 0005 is pending until the vouchers deploy.
+
+## Vouchers deploy
+
+```powershell
+npx wrangler secret put VOUCHER_KEY
+npm run db:migrate
+npm run deploy
+curl.exe -X POST -H "Authorization: Bearer <ADMIN_SECRET>" https://YOUR-WORKER.workers.dev/setup
+curl.exe -X POST -H "Authorization: Bearer <ADMIN_SECRET>" "https://YOUR-WORKER.workers.dev/admin?vouchers"
+```
+
+`/setup` adds `/vouchers` and `/addcdc` to the command menu. The last call
+checks that the Worker, placed in Europe, can reach RedeemSG. The voucher pin
+appears with the first link added; `/admin?board` keeps it, pinned under the
+board.
+
+Backups: a `backup-*.sql` export holds only ciphertext for voucher links, and
+the webhook inbox stores updates with links already removed. Backups from
+before the vouchers deploy never held a link. They are git-ignored; keep them
+out of shared folders all the same, since they hold the household's chores
+and roster.
 
 ## Webhook intake and recovery
 

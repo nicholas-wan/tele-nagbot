@@ -220,6 +220,7 @@ export async function sendMessage(env, chatId, html, replyMarkup, opts = {}) {
   const markup = withOk(replyMarkup, opts);
   if (markup) body.reply_markup = markup;
   if (opts.silent) body.disable_notification = true;
+  if (opts.preview) body.link_preview_options = opts.preview;
   const res = await tg(env, 'sendMessage', body);
   if (!opts.keep) await recordSentMessage(env, chatId, res, { ttlMs: opts.ttl || SENT_TTL_MS });
   return res;
@@ -233,9 +234,10 @@ export function editReplyMarkup(env, chatId, messageId, replyMarkup) {
   return tg(env, 'editMessageReplyMarkup', { chat_id: chatId, message_id: messageId, reply_markup: replyMarkup });
 }
 
-export function editMessage(env, chatId, messageId, html, replyMarkup) {
+export function editMessage(env, chatId, messageId, html, replyMarkup, opts = {}) {
   const body = { chat_id: chatId, message_id: messageId, text: html, parse_mode: 'HTML' };
   if (replyMarkup) body.reply_markup = replyMarkup;
+  if (opts.preview) body.link_preview_options = opts.preview;
   return tg(env, 'editMessageText', body);
 }
 
@@ -330,8 +332,15 @@ export function msgRef(res) {
   return r.message_id ? { id: r.message_id, ephemeral: false } : null;
 }
 
+// `opts.privateOnly`: for a message that must never reach the group (one
+// carrying a voucher link). With EPHEMERAL=0, or when Telegram refuses the
+// ephemeral send, it is not repeated in public: `opts.fallback`, a harmless
+// text, is sent instead (or nothing), and the answer says { private: false }.
 export async function sendPrivate(env, ctx, html, replyMarkup, opts = {}) {
-  if (!ctx.ephemeral) return sendMessage(env, ctx.chatId, html, replyMarkup, opts);
+  if (!ctx.ephemeral) {
+    if (opts.privateOnly) return privateRefused(env, ctx, opts);
+    return sendMessage(env, ctx.chatId, html, replyMarkup, opts);
+  }
   const cbId = takeCallbackId(ctx);
   const body = {
     chat_id: ctx.chatId,
@@ -347,17 +356,28 @@ export async function sendPrivate(env, ctx, html, replyMarkup, opts = {}) {
   if (markup) body.reply_markup = markup;
   if (opts.silent) body.disable_notification = true;
   if (ctx.replyEphemeralId) body.reply_parameters = { ephemeral_message_id: ctx.replyEphemeralId };
+  if (opts.preview) body.link_preview_options = opts.preview;
   const res = await tg(env, 'sendMessage', body);
   if (res.ok) {
     return recordSentMessage(env, ctx.chatId, res,
       { receiverUserId: ctx.userId, ttlMs: opts.ttl || SENT_TTL_MS });
   }
   if (res.uncertain || res.timedOut) return res;
+  if (opts.privateOnly) {
+    console.log(`ephemeral send failed, not repeated in public: ${res.description || ''}`);
+    return privateRefused(env, ctx, opts);
+  }
   console.log(`ephemeral send failed, falling back to public: ${res.description || ''}`);
   return sendMessage(env, ctx.chatId, html, replyMarkup, opts);
 }
 
-export function editEphemeral(env, ctx, ephemeralId, html, replyMarkup) {
+async function privateRefused(env, ctx, opts) {
+  if (!opts.fallback) return { ok: false, private: false };
+  const res = await sendMessage(env, ctx.chatId, opts.fallback, null, { silent: true });
+  return { ...res, private: false };
+}
+
+export function editEphemeral(env, ctx, ephemeralId, html, replyMarkup, opts = {}) {
   const body = {
     chat_id: ctx.chatId,
     receiver_user_id: ctx.userId,
@@ -366,6 +386,7 @@ export function editEphemeral(env, ctx, ephemeralId, html, replyMarkup) {
     parse_mode: 'HTML',
   };
   if (replyMarkup) body.reply_markup = replyMarkup;
+  if (opts.preview) body.link_preview_options = opts.preview;
   return tg(env, 'editEphemeralMessageText', body);
 }
 
@@ -453,10 +474,10 @@ export async function removePinned(env, chatId, messageId, emptyHtml) {
 }
 
 // Edit/delete a stored message without the caller caring which kind it is.
-export function editRef(env, ctx, chatId, ref, html, replyMarkup) {
+export function editRef(env, ctx, chatId, ref, html, replyMarkup, opts = {}) {
   if (!ref) return Promise.resolve({ ok: false, description: 'no message ref' });
-  if (ref.ephemeral) return editEphemeral(env, ctx, ref.id, html, replyMarkup);
-  return editMessage(env, chatId, ref.id, html, replyMarkup);
+  if (ref.ephemeral) return editEphemeral(env, ctx, ref.id, html, replyMarkup, opts);
+  return editMessage(env, chatId, ref.id, html, replyMarkup, opts);
 }
 
 export function deleteRef(env, ctx, chatId, ref) {

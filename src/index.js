@@ -9,6 +9,8 @@ import { runCron } from './cron.js';
 import { listTags } from './stickers.js';
 import { answerCallback, armWebhookAnswer, tg } from './tg.js';
 import { handleMiniAppApi } from './miniapp-api.js';
+import { notePublicOrigin, fetchGroup } from './vouchers.js';
+import { drawVoucherPin } from './voucher-pin.js';
 
 // How long the webhook response may wait for the first toast. Every callback
 // path answers, so this only matters when Telegram itself is slow — past the
@@ -16,18 +18,30 @@ import { handleMiniAppApi } from './miniapp-api.js';
 // is never left holding the webhook long enough to redeliver the update.
 const WEBHOOK_ANSWER_WAIT_MS = 2000;
 
+// Secrets compared in constant time, so the answer's timing says nothing
+// about how much of a guess was right.
+function sameSecret(given, expected) {
+  const a = new TextEncoder().encode(String(given ?? ''));
+  const b = new TextEncoder().encode(String(expected ?? ''));
+  let diff = a.length ^ b.length;
+  for (let i = 0; i < Math.max(a.length, b.length); i++) diff |= (a[i] ?? 0) ^ (b[i] ?? 0);
+  return diff === 0;
+}
+
 function adminAuthorized(request, env) {
   if (!env.ADMIN_SECRET) return false;
-  return request.headers.get('Authorization') === `Bearer ${env.ADMIN_SECRET}`;
+  return sameSecret(request.headers.get('Authorization'), `Bearer ${env.ADMIN_SECRET}`);
 }
 
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
     if (request.method === 'POST' && url.pathname === '/webhook') {
-      if (request.headers.get('X-Telegram-Bot-Api-Secret-Token') !== env.WEBHOOK_SECRET) {
+      if (!env.WEBHOOK_SECRET || !sameSecret(request.headers.get('X-Telegram-Bot-Api-Secret-Token'), env.WEBHOOK_SECRET)) {
         return new Response('forbidden', { status: 403 });
       }
+      // The Worker's own address, for the voucher artwork Telegram previews.
+      notePublicOrigin(request.url);
       let update;
       try {
         update = await request.json();
@@ -165,6 +179,8 @@ export default {
             { command: 'list', description: 'Active chores and reminders' },
             { command: 'stats', description: 'Leaderboard — this week, last week, history' },
             { command: 'quick', description: 'Quick log pad — one tap for Vacuum, Laundry…' },
+            { command: 'vouchers', description: 'CDC and SG60 voucher balances and links' },
+            { command: 'addcdc', description: 'Track a voucher link — best sent to me in a DM' },
             { command: 'invite', description: 'Calendar file for a meeting — tap to add' },
             { command: 'help', description: 'Quick guide and more options' },
           ],
@@ -214,6 +230,23 @@ export default {
           headers: { 'Content-Type': 'image/webp' },
         });
       }
+      // Can this Worker (placed in Europe) reach RedeemSG? Asks about an id
+      // that does not exist: 'gone' (a 404) means the API answered. With
+      // &draw, the voucher pin of every allowed chat is drawn too (links
+      // added straight to the database, a pin deleted by hand).
+      if (url.searchParams.get('vouchers') !== null) {
+        if (url.searchParams.get('draw') !== null) {
+          for (const id of String(env.ALLOWED_CHATS || '').split(',').map((s) => s.trim()).filter(Boolean)) {
+            await drawVoucherPin(env, +id);
+          }
+        }
+        const started = Date.now();
+        const probe = await fetchGroup('A'.repeat(30));
+        return new Response(JSON.stringify({
+          reachable: probe.error === 'gone', answer: probe.error || 'ok', ms: Date.now() - started,
+          key: Boolean(env.VOUCHER_KEY && String(env.VOUCHER_KEY).length >= 16),
+        }, null, 2), { status: 200 });
+      }
       if (url.searchParams.get('info') !== null) {
         return new Response(JSON.stringify({
           webhook: await tg(env, 'getWebhookInfo', {}),
@@ -234,11 +267,16 @@ export default {
         for (const id of String(env.ALLOWED_CHATS || '').split(',').map((s) => s.trim()).filter(Boolean)) {
           const chatId = +id;
           await updateDashboard(env, chatId);
-          // A pad deleted by hand comes back here too, before the walk.
+          // A pad deleted by hand comes back here too, before the walk, and
+          // so does the voucher pin.
           await drawPad(env, chatId);
-          const row = await env.DB.prepare('SELECT dashboard_msg_id, quick_msg_id FROM settings WHERE chat_id = ?')
+          await drawVoucherPin(env, chatId);
+          const row = await env.DB.prepare('SELECT dashboard_msg_id, quick_msg_id, voucher_msg_id FROM settings WHERE chat_id = ?')
             .bind(chatId).first();
           const current = row && row.dashboard_msg_id;
+          // The voucher pin is unpinned on the walk too, never deleted, and
+          // pinned again under the board.
+          const vouchers = row && row.voucher_msg_id;
           // The quick log pad was once pinned too: unpinned on the walk like
           // the rest, but never deleted.
           const pad = row && row.quick_msg_id;
@@ -256,10 +294,13 @@ export default {
             if (!meId || !pin.from || pin.from.id !== meId) break; // a human pinned this — leave it
             seen.add(pin.message_id);
             await tg(env, 'unpinChatMessage', { chat_id: chatId, message_id: pin.message_id });
-            if (pin.message_id !== current && pin.message_id !== pad) {
+            if (pin.message_id !== current && pin.message_id !== pad && pin.message_id !== vouchers) {
               await tg(env, 'deleteMessage', { chat_id: chatId, message_id: pin.message_id });
               removed++;
             }
+          }
+          if (vouchers) {
+            await tg(env, 'pinChatMessage', { chat_id: chatId, message_id: vouchers, disable_notification: true });
           }
           if (current) {
             await tg(env, 'pinChatMessage', {

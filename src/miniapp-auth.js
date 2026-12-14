@@ -77,5 +77,5 @@ export async function verifyInitData(env, raw, now = Date.now()) {
     return null;
   }
   if (!user || !user.id) return null;
-  return { user, startParam: fields.start_param || '' };
+  return { user, startParam: fields.start_param || '', authDate };
 }

@@ -389,15 +389,23 @@ export async function updateDashboard(env, chatId) {
 // track of, is left alone (POST /admin?board retires those).
 // Returns 'ok', 'fixed', 'other' or 'unknown'.
 export async function checkBoardOnTop(env, chatId) {
-  const row = await env.DB.prepare('SELECT dashboard_msg_id, quick_msg_id FROM settings WHERE chat_id = ?')
+  const row = await env.DB.prepare('SELECT dashboard_msg_id, quick_msg_id, voucher_msg_id FROM settings WHERE chat_id = ?')
     .bind(chatId).first();
   const board = row && row.dashboard_msg_id;
   const pad = row && row.quick_msg_id;
+  const vouchers = row && row.voucher_msg_id;
   if (!board) return 'ok';
   const chat = await tg(env, 'getChat', { chat_id: chatId });
   if (!chat.ok) return 'unknown';
   const top = chat.result.pinned_message ? chat.result.pinned_message.message_id : null;
   if (top === board) return 'ok';
+  // The voucher pin belongs under the board: the board goes back over it,
+  // and it stays pinned.
+  if (top && top === vouchers) {
+    console.log(`voucher pin is above the board in chat ${chatId} — re-pinning the board`);
+    await pinMessage(env, chatId, board);
+    return 'fixed';
+  }
   if (top && top !== pad) return 'other';
   console.log(`board is not the top pin in chat ${chatId}: top=${top || 'none'}, board=${board} — repairing`);
   if (top) await unpinMessage(env, chatId, top);

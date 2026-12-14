@@ -4,8 +4,10 @@
 // signs does not. The sheet opens compact, half height, so the chat it came
 // from stays in view.
 // Null until MINI_APP_URL holds the link BotFather gave, and then the board
-// keeps its ⚙️ Manage button instead.
-export function miniAppLink(env, chatId) {
+// keeps its ⚙️ Manage button instead. `tab`: the screen to open on, as a
+// suffix ("g-100…_v" opens Vouchers); the chat id stays what names the
+// household.
+export function miniAppLink(env, chatId, tab = null) {
   if (!env.MINI_APP_URL) return null;
   let link;
   try {
@@ -14,7 +16,7 @@ export function miniAppLink(env, chatId) {
     console.log(`MINI_APP_URL is not a URL: ${env.MINI_APP_URL}`);
     return null;
   }
-  link.searchParams.set('startapp', `g${chatId}`);
+  link.searchParams.set('startapp', `g${chatId}${tab && /^[a-z]$/.test(tab) ? `_${tab}` : ''}`);
   link.searchParams.set('mode', 'compact');
   return link.toString();
 }

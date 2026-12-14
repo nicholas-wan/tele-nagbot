@@ -108,6 +108,34 @@ Until it is set the button stays ⚙️ Manage, and the `m:` callbacks keep work
 
 Setting it up is in [operations.md](operations.md#mini-app-setup).
 
+## Vouchers
+
+Added 14 Dec 2026. The household's RedeemSG voucher links (CDC Vouchers, SG60 Vouchers and later tranches), what is left in each, and the links themselves at the till. Code: `src/vouchers.js` (data, crypto, board, text) and `src/voucher-commands.js` (chat).
+
+- **Source.** RedeemSG's voucher page reads one public JSON endpoint per link (`api-cdc.redeem.gov.sg/v1/public/vouchers/groups/<id>`); the bot makes the same call. Each link has two kinds: `heartland` (shown as CDC vouchers) and `supermarket`. Balance = the unused vouchers' values, kept in cents, with the count of each note. The answer also carries the household address; it is dropped on arrival and never stored, returned or logged.
+- **Adding.** `/addcdc <link>`, `/vouchers add <link>`, or just the link. Best in a **DM with the bot**: a member on a household's roster can use `/addcdc` and `/vouchers` there, for that household, so the link never touches the group. In the group, any message carrying a link (text, caption, or a hidden `text_link`, even inside `/chore`) is deleted first, then added, and answered privately with a nudge to use the DM next time; a failed delete is said outright. RedeemSG is asked before a link is stored: an unknown or unreachable link is refused. At most 12 links per household.
+- **Reading.** `/vouchers` lists live links soonest-ending first, each with its two kinds (a $0 kind struck through), then spent and expired links struck through under "Used up". One URL button per link with money left; `/vouchers link` lists every link; 🔄 Refresh asks RedeemSG again; 🐾 Vouchers opens the Mini App on its Vouchers tab (`startapp=g<chat>_v`). The reply has the CDC ribbon (or the SG60 lockup) above it as a link preview of the Worker's own copy. Balances older than ten minutes are fetched again on reading; spent and expired links never are.
+- **The pin.** A second pinned message (`settings.voucher_msg_id`, `src/voucher-pin.js`) shows each link's balance, CDC and supermarket apart, spent kinds and used-up links struck through, and when each ends; it is public, so it never carries a link. Its buttons are 🐾 Vouchers (the Mini App) and 🔄 Refresh (anyone in the group; only balances change). It is edited in place after every add, remove, restore and refresh, in the chat or the Mini App, and redrawn at 9am for the days left; with no links it is taken down. It sits under the chore board: pinning it puts the board back on top, `checkBoardOnTop` re-pins the board over it without unpinning it, and `POST /admin?board` unpins it on the walk but never deletes it and pins it again under the board.
+- **Removing.** `/vouchers remove <name>` or the Mini App, with Undo for a day; the nightly prune then deletes the row, encrypted id and all.
+- **Reminders.** At 9:00 local (the first five minutes), live links are checked and any that has just come within 90, 60, 30, 14, 7 or 1 days of its last day with money left gets one public line, without the link (monthly from three months out, then closer together). A link added late gets one reminder for the nearest threshold it has passed, not one for each. The threshold is claimed on the row (`nudged_days`), so it is said once. Vacation mode does not hold it back.
+- **Mini App.** A third root, Chores · Stats · **Vouchers**, with **+** adding a link. Each live link is a card: campaign artwork, a days-left chip (amber within 30 days, red within 7), RedeemSG's own tiles (teal ticket, amber trolley) with a bar and the notes left, **Open** (hands the link to Telegram's browser, where RedeemSG shows the QR code) and **History** (each spend, grouped by moment, shop and kind, fetched live, with Remove). Used-up links are a struck list at the bottom. No Copy link: the clipboard syncs across devices and keyboards.
+
+### Voucher security
+
+A voucher link is a bearer secret: whoever has it can spend the vouchers.
+
+- **Stored encrypted.** `voucher_links.id_enc` is AES-GCM under keys derived (HKDF) from the `VOUCHER_KEY` secret; `id_hash` (HMAC) finds duplicates. Backups and `wrangler d1` output hold no usable link. Without `VOUCHER_KEY` the feature is off (and a pasted link is still deleted from the group).
+- **Chat-bound.** The household's chat id is AES-GCM's associated data, so a ciphertext copied into another household's row does not decrypt.
+- **DM needs Telegram's yes.** A DM is served only after a fresh `getChatMember` says the sender is in the household's group, not on the roster alone; a slow Telegram gets "try again".
+- **Redacted at intake.** `acceptUpdate`/`enqueueUpdate` store the update with every `voucher.redeem.gov.sg/<id>` replaced; handling runs from the in-memory copy. A replay from the inbox finds the placeholder and asks for the link again.
+- **Never public.** Replies carrying a link go through `sendPrivate` with `privateOnly`: if Telegram refuses the ephemeral send, or `EPHEMERAL=0`, a harmless "DM me /vouchers" is sent instead of the public fallback every other reply gets. A Refresh tap on anything but an ephemeral message (or the DM) answers with a new private message rather than editing a public one. Link messages are swept after 15 minutes.
+- **Never in text or logs.** A link appears only as a URL button or the Mini App's Open. RedeemSG errors log the error's name or the status, never the URL.
+- **Mini App, stricter.** Voucher routes need Telegram's own "member" answer (no roster fallback while Telegram is slow: 503 retry). Links are returned only for launch data signed within the hour (`LINK_SESSION_MS`); older sessions see balances with Open asking for a fresh open. RedeemSG is called only after the check.
+- **Not a chore.** A group message with a link, even `/addcdc@OtherBot …` or inside `/chore`, is deleted and handled as an add; a Mini App chore add or edit whose text has a link is refused.
+- **Only RedeemSG.** Only `voucher.redeem.gov.sg/<20–40 alphanumerics>` is accepted and only `api-cdc.redeem.gov.sg` is fetched (5s timeout, `no-store`). The campaign's `logo_url` is never used; the artwork is bundled.
+- Secrets are compared in constant time (webhook header, admin token).
+- Not covered: Telegram does not send `edited_message` to this bot, so a link edited into an old message is not seen. The help says to DM links.
+
 ## Code notes
 
 Where things live:

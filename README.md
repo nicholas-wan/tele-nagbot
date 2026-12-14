@@ -50,6 +50,14 @@ Done. Our two cats, Latte and Mocha, do the nagging.
   `/quick add` and `/quick remove` change it.
 - **Mini App.** A Telegram Mini App for the chore list, each chore's settings
   and the stats, opened from the board.
+- **Voucher balances.** Send the bot your CDC or SG60 voucher links
+  (`/addcdc <link>`, best in a DM) and `/vouchers` shows what is left in
+  each, CDC and supermarket apart, spent and expired ones struck through,
+  with a button to open each link at the till. A second pin under the board
+  keeps the balances in view, the Mini App has a Vouchers tab, and the group
+  hears when money is about to expire: monthly from three months before,
+  then 14, 7 and 1 days before.
+  Links are encrypted at rest and never shown in the group.
 - **Extras.** An 8am digest of anything left overnight, a Sunday wrap,
   vacation mode (`/pause all 14`), cat stickers tagged by Workers AI, and
   `/invite` for calendar files.
@@ -114,6 +122,7 @@ flowchart TB
    npx wrangler secret put BOT_TOKEN
    npx wrangler secret put WEBHOOK_SECRET
    npx wrangler secret put ADMIN_SECRET
+   npx wrangler secret put VOUCHER_KEY
    npm run deploy
    ```
 
@@ -139,8 +148,9 @@ All except the health check are `POST` and need
 | `/setup` | Registers the webhook and command menu |
 | `/admin?info` | Reads back the webhook and registered commands from Telegram |
 | `/admin?diag[=<chat>]` | Membership, admin rights and whether the chat id changed |
-| `/admin?board` | Rebuilds and re-pins the board, and redraws the quick log pad |
+| `/admin?board` | Rebuilds and re-pins the board (the voucher pin goes back under it), and redraws the quick log pad |
 | `/admin?stickers&chat=<id>` | Lists sticker tags |
+| `/admin?vouchers[&draw]` | Checks the Worker can reach RedeemSG; `&draw` redraws the voucher pin |
 | `/` | Health check |
 
 ## Configuration
@@ -162,6 +172,7 @@ Secrets, set with `npx wrangler secret put`:
 | `BOT_TOKEN` | The bot's token from BotFather |
 | `WEBHOOK_SECRET` | Checked on every webhook call |
 | `ADMIN_SECRET` | Protects the admin endpoints |
+| `VOUCHER_KEY` | Any random string of 16+ characters. Encrypts voucher links at rest; without it voucher tracking is off |
 
 The D1 database is bound as `DB` and Workers AI as `AI`. Each chat's timezone
 defaults to `Asia/Singapore`.
@@ -190,6 +201,8 @@ Schedules read the way people type them: `every mon,thu 8am`, `tue/fri`,
 | `/pause all 14`, `/resume all` | Vacation mode for up to 90 days |
 | `/poke` | Re-send every outstanding nag |
 | `/stats` | This week, last week and six months |
+| `/vouchers` | Voucher balances and links; `/vouchers link`, `/vouchers refresh`, `/vouchers remove <name>` |
+| `/addcdc <link>` | Track a RedeemSG voucher link (best sent in a DM with the bot) |
 | `/quick` | Bring the quick log pad to the bottom; `/quick add vacuum`, `/quick remove vacuum` change its buttons |
 | `/invite` | A calendar file for an event, with the address detected |
 | `/makestickers`, `/usepack`, `/tagsticker`, `/tags`, `/autotag` | Set up and tag the cat sticker pack |
@@ -228,6 +241,9 @@ src/
   quick.js        The quick log pad
   bonus.js        The temporary Poppy bonus
   miniapp-*.js    Mini App API, sign-in check and link
+  vouchers.js     Voucher links: RedeemSG, encryption, balances
+  voucher-commands.js  /addcdc, /vouchers and their buttons
+  voucher-pin.js  The pinned voucher balances
   ...
 public/app/       The Mini App page
 schema.sql        Full database schema
@@ -242,7 +258,10 @@ docs/             Design notes and operations
 Chore icons are from [Lucide](https://lucide.dev) (ISC licence,
 `public/app/lucide-LICENSE.txt`). The Neakasa, MyRepublic and Healthy 365
 marks in `public/app/brands/` belong to their owners and only label the
-household's own chores.
+household's own chores. The CDC Voucher and SG60 Vouchers artwork and the
+CDC and supermarket voucher icons in the same folder are from RedeemSG
+(Open Government Products, for the Community Development Councils) and
+only label the household's own vouchers.
 
 ## Further reading
 

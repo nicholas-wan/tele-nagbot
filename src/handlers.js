@@ -26,6 +26,9 @@ import { cmdQuick, handleQuickCallback } from './quick.js';
 import { cmdMakeStickers, cmdDelSticker, cmdUsePack, cmdTagSticker, cmdAutoTag, cmdTags } from './sticker-commands.js';
 import { digestView } from './cron.js';
 import { coveredStatement, coveredNamesFrom } from './nesting.js';
+import { hasVoucherLink, wasRedacted } from './vouchers.js';
+import { VOUCHER_COMMANDS, groupPlace, dmPlace, dmHousehold, cmdAddCdc, cmdVouchers, pastedLink,
+         handleVoucherCallback, handlePinRefresh, DM_POINTER } from './voucher-commands.js';
 
 // Cached getMe username, fetched only when a /cmd@bot suffix needs checking.
 let botUsername = null;
@@ -82,11 +85,20 @@ async function handleChatMember(env, upd) {
   if (IN_CHAT.has(status)) return rememberMember(env, upd.chat.id, who);
 }
 
-// A household member's private chat: nothing happens here any more. Every nag
-// lives in the group (an assigned one ephemerally), so a DM has nothing to
-// route and no nag line to open — it just gets pointed back at the group.
+// A household member's private chat. Every nag lives in the group (an
+// assigned one ephemerally), so for chores a DM has nothing to route and just
+// gets pointed back at the group. Voucher links are the exception (14 Dec
+// 2026): a DM is the one place a link never touches the group, so /addcdc,
+// /vouchers and a pasted link work here, for the household the sender is on
+// the roster of.
 async function handleMemberDm(env, update, chat) {
   const cb = update.callback_query;
+  if (cb && /^v[ru](?::|$)/.test(cb.data || '')) {
+    const { household, refusal } = await dmHousehold(env, cb.from.id, (id) => chatAllowed(env, id));
+    if (!household) return answerCallback(env, cb.id, refusal ? 'Try again in a minute.' : '');
+    const ctx = replyCtx(env, chat.id, cb.from.id, { callbackQueryId: cb.id });
+    return handleVoucherCallback(env, cb, dmPlace(env, chat.id, household, ctx));
+  }
   if (cb) {
     // Nothing in a DM is actionable, but a tap that goes unanswered spins on
     // the button until Telegram gives up — which reads as a dead bot. Old DM
@@ -98,12 +110,21 @@ async function handleMemberDm(env, update, chat) {
     return answerCallback(env, cb.id, '');
   }
   const msg = update.message;
-  if (!msg || !msg.text) return;
+  if (!msg || !(msg.text || msg.caption)) return;
+  const command = (msg.text || '').match(/^\/(\w+)(?:@\w+)?\s*([\s\S]*)$/);
+  const name = command ? command[1].toLowerCase() : null;
+  if (VOUCHER_COMMANDS.has(name) || hasVoucherLink(msg) || wasRedacted(msg)) {
+    const { household, refusal } = await dmHousehold(env, msg.from.id, (id) => chatAllowed(env, id));
+    if (household) {
+      const place = dmPlace(env, chat.id, household, replyCtx(env, chat.id, msg.from.id));
+      if (name === 'vouchers' || name === 'voucher') return cmdVouchers(env, place, command[2], msg);
+      return cmdAddCdc(env, place, msg);
+    }
+    if (refusal) return sendMessage(env, chat.id, refusal, null, { noOk: true });
+  }
   // No ✅ OK button: this pointer has nothing to act on, and a button whose tap
   // arrives back in the DM is exactly the loop above. The daily sweep tidies it.
-  return sendMessage(env, chat.id,
-    '😺 Mrow! Everything happens in the family group — add, list, and finish chores there.',
-    null, { noOk: true });
+  return sendMessage(env, chat.id, DM_POINTER, null, { noOk: true });
 }
 
 // `memberRecorded`: the webhook already wrote the sender's roster row in the
@@ -160,6 +181,18 @@ export async function handleUpdate(env, update, { memberRecorded = false } = {})
     return;
   }
   if (msg.new_chat_members && msg.new_chat_members.length) return handleNewMembers(env, msg);
+  // A voucher link anywhere in a group message (text, caption, a hidden
+  // text_link) is taken off the group at once and added, whatever else the
+  // message was: inside /chore it would otherwise become a chore's name on
+  // the pinned board. Only the voucher commands handle their own.
+  // "/addcdc@SomeOtherBot <link>" is not ours to handle, but its link still
+  // leaves the group: only a bare voucher command skips this.
+  const typed = String(msg.text || '').match(/^\/(\w+)(@\w+)?/);
+  const voucherCommand = typed && !typed[2] && VOUCHER_COMMANDS.has(typed[1].toLowerCase());
+  if (!voucherCommand && (hasVoucherLink(msg) || wasRedacted(msg))) {
+    const ctx = replyCtx(env, chat.id, msg.from && msg.from.id, { replyEphemeralId: msg.ephemeral_message_id || null });
+    return pastedLink(env, groupPlace(env, ctx), msg);
+  }
   if (!msg.text) return;
   if (!msg.text.startsWith('/')) return handlePlainText(env, msg);
   const m = msg.text.match(/^\/(\w+)(?:@(\w+))?\s*([\s\S]*)$/);
@@ -194,7 +227,9 @@ export async function handleUpdate(env, update, { memberRecorded = false } = {})
   // checked against and copied (cmdRemind). /help and /start once stayed too,
   // beside a public help reply; the reply is private now, so the command was
   // the only trace left in the group — never deleted, and never swept.
-  const tidy = !KEEP_UNTIL_OK.has(cmd) && isPublicMessage(msg);
+  // The voucher commands delete their own message, first thing (a link must
+  // not wait in the group while RedeemSG is asked about it).
+  const tidy = !KEEP_UNTIL_OK.has(cmd) && !VOUCHER_COMMANDS.has(cmd) && isPublicMessage(msg);
   try {
     let result;
     let handled = true;
@@ -219,6 +254,8 @@ export async function handleUpdate(env, update, { memberRecorded = false } = {})
     else if (cmd === 'poke' || cmd === 'nagall') result = await cmdPoke(env, ctx);
     else if (cmd === 'stats') result = await cmdStats(env, ctx, tz, args);
     else if (cmd === 'quick') result = await cmdQuick(env, ctx, args);
+    else if (cmd === 'vouchers' || cmd === 'voucher') result = await cmdVouchers(env, groupPlace(env, ctx), args, msg);
+    else if (cmd === 'addcdc' || cmd === 'cdc') result = await cmdAddCdc(env, groupPlace(env, ctx), msg);
     // chrono-node is the biggest dependency and only /invite uses it, so the
     // module comes in when the command does, not with every isolate.
     else if (cmd === 'invite') result = await (await import('./invite.js')).cmdInvite(env, ctx, args, tz);
@@ -266,7 +303,8 @@ function helpText(section = 'home', nicks = [], board = '🐾 Chores') {
     '/pause all 14 · /resume all — vacation mode\n' +
     '/stats — leaderboard with This week / Last week / 6 months tabs\n' +
     '/quick — bring the quick log pad to the bottom · <code>/quick add vacuum</code> · <code>/quick remove vacuum</code>\n' +
-    '/invite dentist tomorrow 3pm at Mount E — get a calendar file to add\n\n' +
+    '/invite dentist tomorrow 3pm at Mount E — get a calendar file to add\n' +
+    '/vouchers — CDC and SG60 voucher balances and links · <code>/addcdc</code> + link adds one (best in a DM with me)\n\n' +
     'Reply to a nag with <code>done</code>, <code>done together</code>, ' +
     `<code>done with ${nicks.length ? esc(nicks[0]) : 'jane'}</code>, <code>snooze 2h</code> or <code>snooze till 9pm</code> — or react 👍.`;
   if (section === 'stickers') return '🐾 <b>Sticker tools</b>\n\n' +
@@ -845,6 +883,8 @@ async function handleCallback(env, cb) {
   if (data.startsWith('w:')) return handleWizardCallback(env, cb, ctx, ref);
   if (data.startsWith('st:')) return handleStatsCallback(env, cb, ctx, ref);
   if (/^qu?:/.test(data)) return handleQuickCallback(env, cb, ctx, ref);
+  if (/^v[ru](?::|$)/.test(data)) return handleVoucherCallback(env, cb, groupPlace(env, ctx));
+  if (data === 'vp') return handlePinRefresh(env, cb);
 
   const help = data.match(/^h:(home|schedule|more|stickers)$/);
   if (help) {

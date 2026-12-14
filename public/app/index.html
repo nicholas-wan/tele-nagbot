@@ -25,7 +25,9 @@ window.earlyFetch = (() => {
   try {
     const initData = new URLSearchParams(location.hash.slice(1)).get('tgWebAppData');
     if (!initData) return null;
-    const path = 'chores';
+    // "g-100…_v": opened on the Vouchers tab (the chat's 🐾 Vouchers button).
+    const opening = new URLSearchParams(initData).get('start_param') || '';
+    const path = /_v$/.test(opening) ? 'vouchers' : 'chores';
     const response = requestJson(path, { headers: { Authorization: `tma ${initData}` } });
     response.catch(() => {});
     return { initData, path, response };
@@ -411,6 +413,73 @@ const sdkReady = new Promise((resolve) => {
     @keyframes rev { from { opacity: 0; transform: translateX(-22px); } }
     @keyframes fade { from { opacity: 0; } }
   }
+
+  /* Vouchers (14 Dec 2026): each RedeemSG link a card led by its campaign's
+     own artwork (the CDC Voucher ribbon, the SG60 lockup), its two kinds in
+     RedeemSG's own tiles: a teal ticket for CDC vouchers, an amber trolley
+     for supermarket ones. Text never sits on the amber. Spent and expired
+     links drop to a struck-through list at the bottom. */
+  .vtotal { display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; margin: 2px 4px 14px; }
+  .vtotal b { display: block; font-size: 32px; line-height: 1.1; font-weight: 700; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
+  .vtotal .what { color: var(--hint); font-size: 14px; }
+  .vtotal .when { color: var(--hint); font-size: 14px; text-align: right; padding-bottom: 3px; }
+  .vtotal .when.alert { color: var(--alert); font-weight: 600; }
+  .vcard { background: var(--section); border-radius: var(--radius); padding: 12px var(--pad) 4px; }
+  .vcard + .vcard { margin-top: 12px; }
+  .vhead { display: flex; align-items: center; gap: 10px; min-height: 32px; }
+  .vart { flex: none; display: block; width: auto; height: 30px; }
+  .vart.sg60 { height: 24px; }
+  .vhead .vends { margin-left: auto; }
+  .vname { font-weight: 600; font-size: 17px; margin: 8px 0 0; overflow-wrap: anywhere; }
+  .vowner { color: var(--hint); font-size: 14px; margin-top: 1px; }
+  .vends {
+    flex: none; font-size: 13px; font-weight: 600; padding: 4px 10px; border-radius: 999px; white-space: nowrap;
+    background: color-mix(in srgb, var(--hint) 14%, transparent); color: var(--hint);
+  }
+  .vends.ending { background: color-mix(in srgb, var(--alert) 15%, transparent); color: var(--alert); }
+  .vends.urgent { background: color-mix(in srgb, var(--danger) 15%, transparent); color: var(--danger); }
+  .vpot { position: relative; display: flex; align-items: center; gap: var(--gap); padding: 11px 0; }
+  .vpot + .vpot::before {
+    content: ""; position: absolute; top: 0; right: 0; left: calc(40px + var(--gap));
+    height: 1px; transform: scaleY(0.5); background: var(--separator);
+  }
+  .vname + .vpot, .vowner + .vpot, .vcard > .note + .vpot { margin-top: 4px; }
+  .vtile { flex: none; width: 40px; height: 40px; border-radius: 10px; display: grid; place-items: center; }
+  .vtile img { display: block; width: 24px; height: auto; }
+  .vtile.heartland { background: #20a1a9; }
+  .vtile.supermarket { background: #e5a500; }
+  .vpot .main { flex: 1; min-width: 0; }
+  .vpot .line { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+  .vpot .kind { font-weight: 500; }
+  .vpot .amt { font-weight: 700; font-size: 17px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .vpot .of { color: var(--hint); font-size: 13px; font-weight: 400; }
+  .vbar { height: 5px; margin: 6px 0 5px; border-radius: 3px; overflow: hidden; background: color-mix(in srgb, var(--hint) 18%, transparent); }
+  .vbar span { display: block; height: 100%; border-radius: inherit; }
+  .vpot.heartland .vbar span { background: #20a1a9; }
+  .vpot.supermarket .vbar span { background: #e5a500; }
+  .vden { color: var(--hint); font-size: 13px; font-variant-numeric: tabular-nums; }
+  .vpot.zero .vtile { filter: grayscale(1); opacity: 0.4; }
+  .vpot.zero .kind, .vpot.zero .amt { color: var(--hint); text-decoration: line-through; font-weight: 500; }
+  .vacts { display: flex; gap: 8px; padding: 6px 0 12px; }
+  .vacts button {
+    flex: 1; min-height: 42px; border: 0; border-radius: 10px; cursor: pointer; font-weight: 600; font-size: 15px;
+    background: color-mix(in srgb, var(--accent) var(--tint), transparent); color: var(--accent);
+  }
+  .vacts button.go { background: var(--accent); color: var(--accent-text); }
+  .vacts button:active { opacity: 0.75; }
+  .row.vused { text-align: left; }
+  .row.vused .vart { height: 22px; width: 58px; object-fit: contain; object-position: left center; filter: grayscale(1); opacity: 0.5; }
+  .row.vused .title { color: var(--hint); font-weight: 500; text-decoration: line-through; }
+  .row.vused { --sep: calc(var(--pad) + 58px + var(--gap)); }
+  .row.spend .vtile { width: 32px; height: 32px; border-radius: 8px; }
+  .row.spend .vtile img { width: 19px; }
+  .row.spend { --sep: calc(var(--pad) + 32px + var(--gap)); }
+  .row.spend .count { font-size: 17px; }
+  .vhero { display: flex; justify-content: center; align-items: center; gap: 18px; margin: 8px 0 18px; }
+  .vhero .vart { height: 44px; }
+  .vhero .vart.sg60 { height: 34px; }
+  .empty .vart { height: 56px; margin: 0 auto 16px; }
+  @media (hover: hover) { .vacts button:hover { filter: brightness(1.06); } }
 </style>
 </head>
 <body>
@@ -573,6 +642,11 @@ function takeEarlyFetch(method, path) {
 const RETRY_WAITS_MS = [600, 1500];
 
 function validReply(method, path, data) {
+  if (path.startsWith('vouchers')) {
+    if (path.endsWith('/history')) return Array.isArray(data.history);
+    const v = data.vouchers;
+    return Boolean(v) && Array.isArray(v.live) && Array.isArray(v.done) && Number.isFinite(v.total);
+  }
   const row = (c) => c && Number.isSafeInteger(c.id) && typeof c.text === 'string';
   const rows = (items, check) => Array.isArray(items) && items.every(check);
   const detail = (c) => row(c) && rows(c.parents, row) && rows(c.family, row);
@@ -628,6 +702,15 @@ async function api(method, path, body) {
     return await request(method, path, body);
   } catch (error) {
     if (method !== 'POST') throw error;
+    // Vouchers: a quiet refresh that failed says nothing; a change may have
+    // landed, so the tab is fetched again before anything is retried.
+    if (path.startsWith('vouchers')) {
+      if (path !== 'vouchers/refresh') {
+        loadVouchers();
+        toast('Couldn’t confirm that. Check your vouchers before trying again.', 'error');
+      }
+      return null;
+    }
     // A change may have landed even if we never received its answer. Keep
     // the draft, refresh the underlying state and never replay the write.
     const id = state.screen === 'chore' && state.chore.id;
@@ -688,9 +771,9 @@ function go(screen, extra = {}, push = true) {
     if (before.screen === 'loading') app.classList.remove(...ARRIVALS);
     // Add only fades: its field takes the keyboard at once, and a slide under
     // a rising keyboard is one movement too many.
-    else arrive(screen === 'add' ? 'fade' : DEEPER[screen] ? 'fwd' : DEEPER[before.screen] ? 'rev' : 'fade');
+    else arrive(screen === 'add' || screen === 'vadd' ? 'fade' : DEEPER[screen] ? 'fwd' : DEEPER[before.screen] ? 'rev' : 'fade');
   }
-  if (inTelegram && (screen === 'chore' || screen === 'add')) tgCall(() => tg.expand());
+  if (inTelegram && ['chore', 'add', 'voucher', 'vadd'].includes(screen)) tgCall(() => tg.expand());
 }
 function back() {
   const previous = trail.pop();
@@ -701,12 +784,13 @@ function back() {
   arrive('rev');
   if (state.screen === 'list') refreshList();
   else if (state.screen === 'chore') refreshChore(state.chore.id);
+  else if (state.screen === 'vouchers') loadVouchers();
 }
 
 // How a screen arrives. The class restarts its animation each time; a redraw
 // of the same screen (render) drops the roots' fade so fresh rows do not fade
 // in a second time.
-const DEEPER = { chore: true, add: true };
+const DEEPER = { chore: true, add: true, voucher: true, vadd: true };
 const ARRIVALS = ['fwd', 'rev', 'fade'];
 function arrive(kind) {
   app.classList.remove(...ARRIVALS);
@@ -742,15 +826,18 @@ function sections(current) {
     class: current === key ? 'on' : '', 'aria-pressed': current === key ? 'true' : 'false',
     onclick: () => { if (current !== key) { haptic('select'); trail = []; open(); } },
   }, label);
+  const vouchersRoot = current === 'vouchers';
   return h('div', { class: 'bar' },
     h('div', { class: 'seg', role: 'group', 'aria-label': 'Section' },
-      option('list', 'Chores', showList), option('stats', 'Stats', () => showStats(statsView))),
-    h('button', { class: 'add', type: 'button', 'aria-label': 'Add chore', onclick: openAdd }, svg('plus')));
+      option('list', 'Chores', showList), option('stats', 'Stats', () => showStats(statsView)),
+      option('vouchers', 'Vouchers', showVouchers)),
+    h('button', { class: 'add', type: 'button', 'aria-label': vouchersRoot ? 'Add voucher link' : 'Add chore',
+      onclick: vouchersRoot ? openVoucherAdd : openAdd }, svg('plus')));
 }
 
 // ---- Screens
 function render() {
-  const screens = { loading, blocked, failed, list, chore, add, stats };
+  const screens = { loading, blocked, failed, list, chore, add, stats, vouchers, voucher, vadd };
   app.classList.remove('fade');
   app.replaceChildren(...[].concat(screens[state.screen]()).flat(Infinity).filter(Boolean));
   syncMainButton();
@@ -763,6 +850,13 @@ function render() {
 let mainAction = null;
 function syncMainButton() {
   if (!inTelegram || !tg.MainButton) return;
+  if (state.screen === 'vadd') {
+    tgCall(() => {
+      mainAction = () => saveVoucher(null);
+      tg.MainButton.setParams({ text: 'Add link', is_visible: true, is_active: true });
+    });
+    return;
+  }
   const wanted = state.screen === 'add' ? state.values : null;
   tgCall(() => {
     if (!wanted) {
@@ -1688,6 +1782,301 @@ async function save(button) {
   }
 }
 
+// ---- Vouchers (14 Dec 2026). The household's RedeemSG links: what is left
+// in each, when it ends, and Open, which hands the link to the browser so
+// RedeemSG's own page shows the QR code at the till. The link itself only
+// arrives for a sign-in under an hour old (linksLocked otherwise), and is
+// never shown as text or kept anywhere on the page but the button.
+let lastVouchers = null;
+let voucherSeq = 0;
+const money = (cents) => {
+  const c = Math.max(0, Math.round(Number(cents) || 0));
+  return `$${(c / 100).toLocaleString('en-SG', c % 100 ? { minimumFractionDigits: 2, maximumFractionDigits: 2 } : {})}`;
+};
+// The campaigns' own artwork, served beside the page (brands/).
+const ART = {
+  cdc: { src: '/app/brands/cdc-voucher.png', width: 422, height: 160, alt: 'CDC Voucher' },
+  sg60: { src: '/app/brands/sg60-vouchers.png', width: 360, height: 88, alt: 'SG60 Vouchers' },
+};
+function art(kind) {
+  const a = ART[kind] || ART.cdc;
+  return h('img', { class: `vart ${ART[kind] ? kind : 'cdc'}`, src: a.src, alt: a.alt, width: a.width, height: a.height,
+    decoding: 'async', onerror: (event) => event.currentTarget.remove() });
+}
+const POTS = {
+  heartland: { label: 'CDC vouchers', icon: '/app/brands/cdc-heartland.svg', width: 38, height: 24 },
+  supermarket: { label: 'Supermarket', icon: '/app/brands/cdc-supermarket.svg', width: 33, height: 27 },
+};
+const potTile = (kind) => h('span', { class: `vtile ${kind}`, 'aria-hidden': 'true' },
+  h('img', { src: POTS[kind].icon, alt: '', width: POTS[kind].width, height: POTS[kind].height }));
+const notes = (list) => (list || []).map((d) => `${d.count} × ${money(d.cents)}`).join(' · ');
+
+function pot(kind, p) {
+  const zero = !p.left;
+  const share = p.total ? Math.max(zero ? 0 : 3, Math.round((p.left / p.total) * 100)) : 0;
+  return h('div', { class: `vpot ${kind}${zero ? ' zero' : ''}` },
+    potTile(kind),
+    h('div', { class: 'main' },
+      h('div', { class: 'line' },
+        h('span', { class: 'kind' }, POTS[kind].label),
+        h('span', null, h('span', { class: 'amt' }, money(p.left)), h('span', { class: 'of' }, ` of ${money(p.total)}`))),
+      h('div', { class: 'vbar', 'aria-hidden': 'true' }, h('span', { style: `width: ${share}%` })),
+      h('div', { class: 'vden' }, zero ? 'All used' : notes(p.denoms))));
+}
+
+function endsChip(v) {
+  if (v.daysLeft == null) return null;
+  const kind = v.daysLeft <= 7 ? 'urgent' : v.state === 'ending' ? 'ending' : '';
+  const text = v.daysLeft === 0 ? 'Last day' : v.daysLeft === 1 ? 'Ends tomorrow'
+    : v.state === 'ending' ? `${v.daysLeft} days left` : `Ends ${v.ends}`;
+  return h('span', { class: `vends ${kind}` }, text);
+}
+
+function voucherCard(v, locked, { actions = true } = {}) {
+  const sub = [v.owner, v.daysLeft != null && v.state === 'ending' ? `Ends ${v.ends}` : null].filter(Boolean).join(' · ');
+  return h('div', { class: 'vcard' },
+    h('div', { class: 'vhead' }, art(v.art), endsChip(v)),
+    h('div', { class: 'vname' }, v.name),
+    sub ? h('div', { class: 'vowner' }, sub) : null,
+    v.error === 'gone' ? h('div', { class: 'note', style: 'margin: 6px 0 0' }, 'RedeemSG no longer knows this link.') : null,
+    pot('heartland', v.heartland),
+    pot('supermarket', v.supermarket),
+    actions ? h('div', { class: 'vacts' },
+      h('button', { class: 'go', type: 'button', onclick: () => openVoucher(v, locked) }, 'Open'),
+      h('button', { type: 'button', onclick: () => openVoucherScreen(v) }, 'History')) : null);
+}
+
+function usedRow(v) {
+  const why = v.state === 'expired'
+    ? `Expired ${v.ends}${v.left ? ` · ${money(v.left)} unused` : ''}`
+    : `All ${money(v.total)} spent${v.lastUsed ? ` · last used ${v.lastUsed}` : ''}`;
+  return h('button', { class: 'row vused', type: 'button', onclick: () => openVoucherScreen(v) },
+    art(v.art),
+    h('span', { class: 'main' },
+      h('div', { class: 'title' }, v.name + (v.owner ? ` · ${v.owner}` : '')),
+      h('div', { class: 'meta' }, why)),
+    chevron(false));
+}
+
+function checkedText(ms) {
+  if (!ms) return 'Not checked yet';
+  const min = Math.round((Date.now() - ms) / 60000);
+  if (min < 2) return 'Checked just now';
+  if (min < 60) return `Checked ${min} min ago`;
+  const hours = Math.round(min / 60);
+  return hours < 36 ? `Checked ${hours}h ago` : `Checked ${Math.round(hours / 24)} days ago`;
+}
+
+function vouchers() {
+  const d = state.data;
+  const top = [rootTop(), sections('vouchers')];
+  if (!d) {
+    if (state.error) {
+      return [top, h('div', { class: 'note', role: 'alert' }, state.error),
+        h('button', { class: 'primary', onclick: () => showVouchers() }, 'Try again')];
+    }
+    return [top, h('div', { class: 'sr', role: 'status' }, 'Loading'), bones(2)];
+  }
+  if (!d.live.length && !d.done.length) {
+    return [top,
+      h('div', { class: 'empty' }, art('cdc'),
+        h('div', { class: 'what' }, 'Keep track of your vouchers'),
+        h('div', null, 'Add the link from your CDC or SG60 Vouchers SMS. The cats watch what’s left and when it ends.')),
+      h('button', { class: 'primary', onclick: openVoucherAdd }, 'Add voucher link')];
+  }
+  const when = d.ending
+    ? `${d.ending === 1 ? '1 link ends' : `${d.ending} links end`} ${d.endingDays === 0 ? 'today' : d.endingDays === 1 ? 'tomorrow' : `in ${d.endingDays} days`}`
+    : null;
+  return [top,
+    state.stale || d.failing ? h('div', { class: 'banner stale', role: 'status' },
+      h('span', null, 'Couldn’t reach RedeemSG. Showing the last balances.'),
+      h('button', { onclick: (event) => run(event.currentTarget, () => refreshVouchers(true)) }, 'Retry')) : null,
+    h('div', { class: 'vtotal' },
+      h('div', null, h('b', null, money(d.total)), h('span', { class: 'what' }, 'left to spend')),
+      h('span', { class: when ? 'when alert' : 'when' }, when || checkedText(d.checked))),
+    d.live.map((v) => voucherCard(v, d.linksLocked)),
+    d.done.length ? [h('div', { class: 'label' }, 'Used up'), h('div', { class: 'section' }, d.done.map(usedRow))] : null,
+    h('div', { class: 'note', style: 'margin-top: 14px' }, [
+      when ? checkedText(d.checked) : null,
+      d.linksLocked ? 'Reopen from the chat to open a link.' : 'Open shows the QR code for the cashier to scan.',
+    ].filter(Boolean).join(' · ')),
+  ];
+}
+
+// One link's own screen: its card, Open, what was spent where, and Remove.
+function voucher() {
+  const v = state.v;
+  const live = v.state === 'live' || v.state === 'ending';
+  const history = state.history;
+  const spend = (item) => h('div', { class: 'row spend' }, potTile(item.kind),
+    h('div', { class: 'main' },
+      h('div', { class: 'title' }, item.merchant || (item.kind === 'supermarket' ? 'Supermarket' : 'Shop')),
+      h('div', { class: 'meta' }, `${keepTime(item.when)}${item.count > 1 ? ` · ${item.count} vouchers` : ''}`)),
+    h('span', { class: 'count' }, money(item.cents)));
+  return [
+    header(v.short || v.name),
+    voucherCard(v, state.locked, { actions: false }),
+    live ? h('button', { class: 'primary first', onclick: () => openVoucher(v, state.locked) }, 'Open vouchers') : null,
+    h('div', { class: 'label' }, 'Spent'),
+    history == null ? bones(3, 'action')
+      : history.error ? h('div', { class: 'note', role: 'alert' }, history.error)
+        : history.items.length ? h('div', { class: 'section' }, history.items.map(spend))
+          : h('div', { class: 'note' }, 'Nothing spent yet.'),
+    h('div', { class: 'section gap' },
+      action('danger', 'trash', 'Remove link', (event) => removeVoucher(event.currentTarget, v))),
+    h('div', { class: 'note' }, 'A removed link can be put back for a day; after that it is deleted for good.'),
+  ];
+}
+
+const LINK_SHAPE = /voucher\.redeem\.gov\.sg\/[A-Za-z0-9]{20,40}/i;
+function vadd() {
+  return [
+    header('Add voucher link'),
+    h('div', { class: 'vhero', 'aria-hidden': 'true' }, art('cdc'), art('sg60')),
+    h('div', { class: 'section' },
+      h('div', { class: 'field stack', style: 'padding-top: 4px' },
+        h('input', {
+          id: 'vlink', type: 'url', inputmode: 'url', autocomplete: 'off', autocapitalize: 'off', spellcheck: false,
+          'aria-label': 'Voucher link', placeholder: 'https://voucher.redeem.gov.sg/…', value: state.link || '',
+          oninput: (event) => { state.link = event.target.value; voucherIssue(); guardClosing(Boolean(state.link)); },
+          onkeydown: (event) => { if (event.key === 'Enter') saveVoucher(null); },
+        }),
+        h('div', { class: 'issue', id: 'vissue', role: 'alert' }))),
+    h('div', { class: 'note' }, 'It’s in your CDC or SG60 Vouchers SMS. Anyone with the link can spend the vouchers, so the cats keep it locked away and only ever show it to the household.'),
+    inTelegram && tg.MainButton ? null : h('button', { class: 'primary', onclick: (event) => saveVoucher(event.currentTarget) }, 'Add link'),
+  ];
+}
+
+function voucherIssue(message = '') {
+  const node = document.getElementById('vissue');
+  const input = document.getElementById('vlink');
+  if (node) node.textContent = message;
+  if (input) input.setAttribute('aria-invalid', message ? 'true' : 'false');
+}
+
+function openVoucherAdd() {
+  go('vadd', { link: '' });
+  const input = document.getElementById('vlink');
+  if (input) input.focus();
+}
+
+let savingVoucher = false;
+async function saveVoucher(button) {
+  if (savingVoucher || state.screen !== 'vadd') return;
+  const link = String(state.link || '').trim();
+  if (!LINK_SHAPE.test(link)) {
+    voucherIssue('Paste the whole link, starting https://voucher.redeem.gov.sg/');
+    haptic('error');
+    return;
+  }
+  savingVoucher = true;
+  const bottom = !button && inTelegram && tg.MainButton;
+  if (bottom) tgCall(() => { tg.MainButton.showProgress(false); tg.MainButton.disable(); });
+  try {
+    const result = await run(button, () => api('POST', 'vouchers', { link }));
+    if (!result || blockedBy(result)) return;
+    if (!result.ok) { voucherIssue(result.message); haptic('error'); return; }
+    // The link is not kept on the page once it is saved.
+    state.link = '';
+    lastVouchers = result.vouchers;
+    trail = [];
+    guardClosing(false);
+    go('vouchers', { data: result.vouchers }, false);
+    toast(`🎫 ${result.message}`);
+  } finally {
+    savingVoucher = false;
+    if (bottom) tgCall(() => { tg.MainButton.hideProgress(); tg.MainButton.enable(); });
+  }
+}
+
+function openVoucher(v, locked) {
+  haptic('tap');
+  if (locked || !v.url) {
+    toast('Links need a fresh sign-in. Close this and tap 🐾 Vouchers in the chat again.', 'error');
+    return;
+  }
+  if (!inTelegram) { toast('In Telegram this opens RedeemSG with the QR code.'); return; }
+  tgCall(() => tg.openLink(v.url));
+}
+
+async function openVoucherScreen(v) {
+  haptic('tap');
+  const locked = Boolean(state.data && state.data.linksLocked);
+  go('voucher', { v, locked, history: null });
+  const result = await api('GET', `vouchers/${v.id}/history`).catch(() => null);
+  if (result && blockedBy(result)) return;
+  const shown = [state, ...trail].find((entry) => entry.screen === 'voucher' && entry.v.id === v.id);
+  if (!shown) return;
+  shown.history = result && result.ok ? { items: result.history }
+    : { error: result ? result.message : OFFLINE };
+  if (shown === state) render();
+}
+
+async function removeVoucher(button, v) {
+  if (!await confirmAction(`Remove ${v.name}? You can put it back for a day.`, 'Remove')) return;
+  const result = await run(button, () => api('POST', `vouchers/${v.id}/remove`));
+  if (!result || blockedBy(result)) return;
+  if (!result.ok) { toast(result.message, 'error'); return; }
+  lastVouchers = result.vouchers;
+  trail = [];
+  go('vouchers', { data: result.vouchers }, false);
+  const token = result.undo;
+  toast(`🗑️ Removed ${v.name}`, 'success', token ? {
+    label: 'Undo',
+    run: async () => {
+      const back = await run(null, () => api('POST', `vouchers/${token.id}/restore`));
+      if (!back || blockedBy(back)) return;
+      if (!back.ok) { toast(back.message, 'error'); return; }
+      showVoucherData(back.vouchers);
+      toast('↩️ Restored');
+    },
+  } : null);
+}
+
+// What the Vouchers tab shows, wherever it is on the trail.
+function showVoucherData(data, { stale = false, error = null } = {}) {
+  if (data) lastVouchers = data;
+  const shown = [state, ...trail].find((entry) => entry.screen === 'vouchers');
+  if (!shown) return;
+  if (data) Object.assign(shown, { data, stale: false, error: null });
+  else if (shown.data) shown.stale = stale;
+  else shown.error = error;
+  if (shown === state) render();
+}
+
+// Draws the tab at once from what it last showed, then freshens it.
+async function showVouchers() {
+  go('vouchers', { data: lastVouchers }, false);
+  await loadVouchers();
+}
+
+async function loadVouchers() {
+  const mine = voucherSeq = ++seq;
+  const result = await api('GET', 'vouchers').catch(() => null);
+  if (result && blockedBy(result)) return;
+  if (mine !== voucherSeq) return;
+  if (!result || !result.ok) {
+    showVoucherData(null, { stale: true, error: result ? result.message : OFFLINE });
+    return;
+  }
+  showVoucherData(result.vouchers);
+  // Balances older than ten minutes are asked of RedeemSG behind the screen.
+  if (result.vouchers.stale) refreshVouchers(false);
+}
+
+async function refreshVouchers(loud) {
+  const mine = voucherSeq = ++seq;
+  const result = await api('POST', 'vouchers/refresh').catch(() => null);
+  if (result && blockedBy(result)) return;
+  if (mine !== voucherSeq) return;
+  if (!result || !result.ok) {
+    if (loud) toast(result ? result.message : OFFLINE, 'error');
+    showVoucherData(null, { stale: true });
+    return;
+  }
+  showVoucherData(result.vouchers);
+}
+
 // ---- Start
 async function start() {
   const local = /^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname);
@@ -1707,7 +2096,11 @@ async function start() {
     go('blocked', { message: 'Open this from the 🐾 Chores button on the pinned board.' }, false);
     return;
   }
-  await loadList(false);
+  // The chat's 🐾 Vouchers button opens on Vouchers ("_v" after the chat id).
+  const opening = (inTelegram && tg.initDataUnsafe && tg.initDataUnsafe.start_param)
+    || new URLSearchParams(location.search).get('startapp') || '';
+  if (/_v$/.test(opening)) await showVouchers();
+  else await loadList(false);
   window.earlyFetch = null;
 }
 
@@ -1720,6 +2113,7 @@ function freshen() {
   if (state.screen === 'list') refreshList();
   else if (state.screen === 'chore' && !state.chore.partial) refreshChore(state.chore.id);
   else if (state.screen === 'stats') showStats(state.view);
+  else if (state.screen === 'vouchers') loadVouchers();
 }
 document.addEventListener('visibilitychange', freshen);
 
@@ -1785,6 +2179,7 @@ function previewApi(method, path, body) {
   const reply = (data) => new Promise((resolve) => setTimeout(() => resolve({ status: 200, ok: true, ...data }), 150));
   const listing = () => ({ chores: sample.chores, vacation: null, members: sample.members, me });
   const withList = (c, data) => reply({ ...data, chore: c || null, ...listing() });
+  if (path.startsWith('vouchers')) return previewVouchers(method, path, body, reply);
   if (method === 'GET' && path === 'chores') return reply(listing());
   const statsMatch = path.match(/^stats\/(week|last)$/);
   if (statsMatch) {
@@ -1883,6 +2278,49 @@ function previewApi(method, path, body) {
     return withList({ ...c, ...nest }, { message: 'Updated ✓' });
   }
   return reply({ ok: false, message: 'Not found.' });
+}
+
+// The household's three links as they stood on 14 Dec 2026, with made-up
+// links: the preview never holds a real one.
+let sampleVouchers;
+function previewVouchers(method, path, body, reply) {
+  if (!sampleVouchers) {
+    const pot = (left, total, denoms) => ({ left, total, denoms: denoms.map(([cents, count]) => ({ cents, count })) });
+    sampleVouchers = [
+      { id: 1, name: 'SG60 Vouchers (Adults)', short: 'SG60 Adults', owner: 'Nicholas', art: 'sg60', state: 'ending',
+        heartland: pot(5200, 30000, [[200, 6], [500, 8]]), supermarket: pot(17000, 30000, [[1000, 11], [2000, 3]]),
+        left: 22200, total: 60000, daysLeft: 17, ends: '31 Dec', lastUsed: '2 Jun', error: null, url: 'https://example.invalid/sg60' },
+      { id: 2, name: 'CDC Vouchers 2026 (January)', short: 'CDC Jan 2026', owner: null, art: 'cdc', state: 'ending',
+        heartland: pot(1200, 15000, [[200, 1], [500, 2]]), supermarket: pot(0, 15000, []),
+        left: 1200, total: 30000, daysLeft: 17, ends: '31 Dec', lastUsed: '12 Jun', error: null, url: 'https://example.invalid/jan' },
+      { id: 3, name: 'CDC Vouchers 2026 (June)', short: 'CDC Jun 2026', owner: null, art: 'cdc', state: 'spent',
+        heartland: pot(0, 25000, []), supermarket: pot(0, 25000, []),
+        left: 0, total: 50000, daysLeft: 382, ends: '31 Dec 2027', lastUsed: '3 Dec', error: null, url: 'https://example.invalid/jun' },
+    ];
+  }
+  const board = () => {
+    const live = sampleVouchers.filter((v) => !v.removed && (v.state === 'live' || v.state === 'ending'));
+    const done = sampleVouchers.filter((v) => !v.removed && !live.includes(v));
+    return { total: live.reduce((sum, v) => sum + v.left, 0), ending: 2, endingDays: 17,
+      checked: Date.now() - 4 * 60000, stale: false, live, done, linksLocked: false };
+  };
+  if (method === 'GET' && path === 'vouchers') return reply({ vouchers: board() });
+  if (path === 'vouchers/refresh') return reply({ vouchers: board(), message: 'Balances updated' });
+  if (method === 'POST' && path === 'vouchers') {
+    return reply({ ok: false, message: 'The preview can’t add links. In Telegram this checks RedeemSG and adds it.' });
+  }
+  const one = path.match(/^vouchers\/(\d+)\/(history|remove|restore)$/);
+  const v = one && sampleVouchers.find((entry) => entry.id === Number(one[1]));
+  if (!v) return reply({ ok: false, message: 'Not found.' });
+  if (one[2] === 'remove') { v.removed = true; return reply({ vouchers: board(), message: 'Removed', undo: { kind: 'voucher', id: v.id } }); }
+  if (one[2] === 'restore') { v.removed = false; return reply({ vouchers: board(), message: 'Restored' }); }
+  const spent = {
+    1: [{ when: 'Tue 2 Jun, 6:27 PM', merchant: 'Neighbourhood Mart', kind: 'supermarket', cents: 3000, count: 2 },
+      { when: 'Sat 16 May, 12:10 PM', merchant: 'Kopi Kakis', kind: 'heartland', cents: 1200, count: 3 }],
+    2: [{ when: 'Fri 12 Jun, 1:30 PM', merchant: 'Block 123 Market', kind: 'heartland', cents: 700, count: 2 }],
+    3: [{ when: 'Thu 3 Dec, 10:42 PM', merchant: 'Corner Supermarket', kind: 'supermarket', cents: 5000, count: 5 }],
+  };
+  return reply({ id: v.id, name: v.name, history: spent[v.id] || [] });
 }
 
 start();

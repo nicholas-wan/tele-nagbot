@@ -31,6 +31,11 @@ import { choreStatsStatements, choreStatsFrom, streakStatement, streakFrom, outr
 import { bonusLine } from './bonus.js';
 import { parentChoicesIn, setParent } from './nesting.js';
 import { chatReads } from './context.js';
+import { drawVoucherPin } from './voucher-pin.js';
+import {
+  addLink, refreshLinks, voucherBoard, removeLink, restoreLink, linkUrl, linkById, fetchGroup, redemptions,
+  vouchersReady, voucherIds, fmtDay, FRESH_MS,
+} from './vouchers.js';
 
 function json(body, status = 200) {
   return new Response(JSON.stringify(body), {
@@ -39,9 +44,10 @@ function json(body, status = 200) {
   });
 }
 
-// "g-1004418632524": the group the board's button was pressed in.
+// "g-1004418632524": the group the board's button was pressed in. A "_v"
+// after it only picks the first screen (miniAppLink).
 function chatFromStartParam(env, startParam) {
-  const match = String(startParam).match(/^g(-?\d+)$/);
+  const match = String(startParam).match(/^g(-?\d+)(?:_[a-z])?$/);
   if (!match) return null;
   return chatAllowed(env, match[1]) ? Number(match[1]) : null;
 }
@@ -100,6 +106,51 @@ function choreGate(env, chatId, choreId) {
     }),
   };
 }
+
+// Voucher routes read the roster (for the gate) and the household's links.
+function vouchersGate(env, chatId) {
+  return {
+    statements: [
+      env.DB.prepare('SELECT user_id, username, first_name FROM members WHERE chat_id = ?').bind(chatId),
+      env.DB.prepare('SELECT * FROM voucher_links WHERE chat_id = ? AND removed_at IS NULL ORDER BY id').bind(chatId),
+      env.DB.prepare('SELECT tz FROM settings WHERE chat_id = ?').bind(chatId),
+    ],
+    read: ([members, links, settings]) => ({
+      rows: members.results || [], links: links.results || [], settings: (settings.results || [])[0] || null,
+    }),
+  };
+}
+
+// Launch data older than this cannot open a voucher link: a link is a bearer
+// secret, and Telegram's signature on its own vouches for a whole day.
+export const LINK_SESSION_MS = 60 * 60 * 1000;
+
+// The vouchers as the page draws them. Links ride along only for a session
+// signed within the hour.
+async function vouchersReply(env, rows, tz, { now = Date.now(), withLinks = false, ...extra } = {}) {
+  const board = voucherBoard(rows, now, tz);
+  const byId = new Map(rows.map((r) => [r.id, r]));
+  const item = async (i) => ({
+    id: i.id, name: i.name, short: i.short, owner: i.showOwner ? i.owner : null, art: i.art, state: i.state,
+    heartland: i.heartland, supermarket: i.supermarket, left: i.left, total: i.total,
+    daysLeft: i.daysLeft, ends: i.validEnd != null ? fmtDay(i.validEnd, tz, { year: i.state === 'expired' }) : null,
+    lastUsed: i.lastUsedAt ? fmtDay(i.lastUsedAt, tz) : null, error: i.error,
+    url: withLinks ? await linkUrl(env, byId.get(i.id)) : null,
+  });
+  return json({
+    ok: true,
+    vouchers: {
+      total: board.total, ending: board.ending, endingDays: board.endingDays,
+      checked: board.oldestCheck, stale: board.live.some((i) => i.checkedAt == null || now - i.checkedAt > FRESH_MS),
+      failing: board.errors,
+      live: await Promise.all(board.live.map(item)), done: await Promise.all(board.done.map(item)),
+      linksLocked: !withLinks,
+    },
+    ...extra,
+  });
+}
+
+const VOUCHERS_OFF = { ok: false, message: 'Voucher tracking isn’t switched on yet.' };
 
 // The leaderboard needs the week's bounds, which need the timezone first —
 // cached per isolate, so nearly always free.
@@ -496,6 +547,65 @@ const routes = [
       together: s.together.length, expired: s.expired, total: s.total, recent,
     });
   }, { gate: 'stats' }],
+  // Vouchers (vouchers.js). Every route here needs Telegram itself to say the
+  // person is in the chat (strict: no roster fallback when it is slow).
+  ['GET', /^vouchers$/, async ({ env, tz, gate, linkSession }) => {
+    if (!vouchersReady(env)) return json(VOUCHERS_OFF);
+    return vouchersReply(env, gate.links, tz, { withLinks: linkSession });
+  }, { gate: 'vouchers', strict: true }],
+  ['POST', /^vouchers\/refresh$/, async ({ env, chatId, tz, gate, linkSession }) => {
+    if (!vouchersReady(env)) return json(VOUCHERS_OFF);
+    const rows = await refreshLinks(env, chatId, { force: true, rows: gate.links });
+    await later(env, () => drawVoucherPin(env, chatId, { rows }));
+    return vouchersReply(env, rows, tz, { withLinks: linkSession, message: 'Balances updated' });
+  }, { gate: 'vouchers', strict: true }],
+  ['POST', /^vouchers$/, async ({ env, chatId, tz, user, body, linkSession }) => {
+    if (!vouchersReady(env)) return json(VOUCHERS_OFF);
+    const ids = voucherIds({ text: String(body.link || '').slice(0, 500) });
+    if (ids.length !== 1) return json({ ok: false, message: 'Paste one voucher link from RedeemSG.' });
+    const res = await addLink(env, chatId, user, ids[0]);
+    if (!res.ok) return json({ ok: false, message: res.message });
+    const rows = await refreshLinks(env, chatId, { maxAgeMs: Infinity });
+    await later(env, () => drawVoucherPin(env, chatId, { rows }));
+    const message = res.status === 'already' ? `Already tracking ${res.row.campaign_name}`
+      : `${res.status === 'restored' ? 'Back on the list' : 'Added'}: ${res.row.campaign_name}`;
+    return vouchersReply(env, rows, tz, { withLinks: linkSession, message, added: res.row.id });
+  }, { gate: 'vouchers', strict: true }],
+  ['POST', /^vouchers\/(\d+)\/remove$/, async ({ env, chatId, tz, match, linkSession }) => {
+    const removed = await removeLink(env, chatId, match[1]);
+    if (!removed) return json({ ok: false, message: 'That link is already gone.' });
+    const rows = await refreshLinks(env, chatId, { maxAgeMs: Infinity });
+    await later(env, () => drawVoucherPin(env, chatId, { rows }));
+    return vouchersReply(env, rows, tz, {
+      withLinks: linkSession, message: 'Removed', undo: { kind: 'voucher', id: Number(match[1]) },
+    });
+  }, { gate: 'vouchers', strict: true }],
+  ['POST', /^vouchers\/(\d+)\/restore$/, async ({ env, chatId, tz, match, linkSession }) => {
+    const back = await restoreLink(env, chatId, match[1]);
+    if (!back) return json({ ok: false, message: 'Too late to take that back.' });
+    const rows = await refreshLinks(env, chatId, { maxAgeMs: Infinity });
+    await later(env, () => drawVoucherPin(env, chatId, { rows }));
+    return vouchersReply(env, rows, tz, { withLinks: linkSession, message: 'Restored' });
+  }, { gate: 'vouchers', strict: true }],
+  ['GET', /^vouchers\/(\d+)\/history$/, async ({ env, chatId, tz, match }) => {
+    if (!vouchersReady(env)) return json(VOUCHERS_OFF);
+    const row = await linkById(env, chatId, match[1]);
+    if (!row) return json({ ok: false, message: 'That link is already gone.' });
+    const url = await linkUrl(env, row);
+    const got = url ? await fetchGroup(url.split('/').pop()) : { error: 'key' };
+    if (got.error) {
+      return json({ ok: false, message: got.error === 'gone' ? 'RedeemSG no longer knows this link.' : 'Couldn’t reach RedeemSG. Try again in a minute.' });
+    }
+    const when = new Intl.DateTimeFormat('en-SG', {
+      timeZone: tz, weekday: 'short', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit',
+    });
+    return json({
+      ok: true, id: row.id, name: row.campaign_name,
+      history: redemptions(got.data).map((r) => ({
+        when: when.format(new Date(r.at)), merchant: r.merchant, kind: r.kind, cents: r.cents, count: r.count,
+      })),
+    });
+  }, { gate: 'vouchers', strict: true }],
 ];
 
 // The pinned board is the group's, not the page's: the page draws its answer
@@ -512,14 +622,24 @@ export async function handleMiniAppApi(request, env, path, now = Date.now(), ctx
   const chatId = chatFromStartParam(env, session.startParam);
   if (!chatId) return json({ ok: false, message: 'This link is not for a Nag-Bot household.' }, 403);
   const { user } = session;
-  for (const [method, pattern, handler, { chore = false, gate: kind = 'chore' } = {}] of routes) {
+  const linkSession = Boolean(session.authDate) && now - session.authDate <= LINK_SESSION_MS;
+  for (const [method, pattern, handler, { chore = false, gate: kind = 'chore', strict = false } = {}] of routes) {
     const match = path.match(pattern);
     if (!match || request.method !== method) continue;
+    // A voucher link typed into a chore's name would be drawn on the pinned
+    // board for the whole group: only the Vouchers tab takes one.
+    if (method === 'POST' && kind !== 'vouchers') {
+      const sent = await request.clone().text().catch(() => '');
+      if (/voucher\.redeem\.gov\.sg/i.test(sent)) {
+        return json({ ok: false, message: 'That’s a voucher link. Add it on the Vouchers tab instead, so it stays private.' });
+      }
+    }
     const scoped = deferBoards(env, { afterReply: true });
     const pending = [];
     try {
       const statsTz = kind === 'stats' ? await getTz(env, chatId) : null;
       const reads = kind === 'board' ? boardGate(env, chatId)
+        : kind === 'vouchers' ? vouchersGate(env, chatId)
         : kind === 'stats' ? statsGate(env, chatId, statsTz, match[1])
         : choreGate(env, chatId, chore ? Number(match[1]) : null);
       // The membership question, the route's reads and the body all at once.
@@ -541,6 +661,10 @@ export async function handleMiniAppApi(request, env, path, now = Date.now(), ctx
       if (role === 'member' && fromCache && !known) role = await chatMemberRole(env, chatId, user.id, { fresh: true });
       const refused = admit(role, user, gate.rows);
       if (refused) return refused;
+      // Voucher links answer only to a "yes" from Telegram itself.
+      if (strict && role !== 'member') {
+        return json({ ok: false, retry: true, message: 'Telegram did not answer in time. Trying again…' }, 503);
+      }
       // Let in: the name the household sees for this person is refreshed, since
       // credits are written in it — what a tap in the chat does first. A POST
       // sends it with its reply's batch; a GET writes it after, and only for a
@@ -549,7 +673,7 @@ export async function handleMiniAppApi(request, env, path, now = Date.now(), ctx
       const tz = statsTz || (gate.settings && gate.settings.tz) || 'Asia/Singapore';
       if (chore && !gate.chore) return json(GONE);
       return await handler({
-        env: scoped, chatId, tz, match, body, user, r: gate.chore, now, gate, pending,
+        env: scoped, chatId, tz, match, body, user, r: gate.chore, now, gate, pending, linkSession,
       });
     } catch (error) {
       if (error instanceof ParseError) return json({ ok: false, message: error.message });

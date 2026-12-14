@@ -3,6 +3,13 @@ import { isMember, rememberMemberStatement } from './household.js';
 import { replyCtx, sendPrivate } from './tg.js';
 import { deferBoards, flushBoards } from './dashboard.js';
 import { chatReads } from './context.js';
+import { redactVoucherLinks } from './vouchers.js';
+
+// What the inbox keeps of an update: everything but voucher links, which are
+// bearer secrets (vouchers.js). Handling runs from the in-memory update, so
+// only a replay from the inbox (recoverUpdates) sees the placeholder, and it
+// asks for the link again.
+const stored = (update) => JSON.stringify(redactVoucherLinks(update));
 
 const updateChat = (update) => update.message?.chat || update.callback_query?.message?.chat
   || update.message_reaction?.chat || update.chat_member?.chat;
@@ -42,7 +49,7 @@ export async function enqueueUpdate(env, update) {
   await env.DB.prepare(
     `INSERT INTO webhook_updates (update_id, payload, received_at) VALUES (?, ?, ?)
      ON CONFLICT(update_id) DO NOTHING`
-  ).bind(update.update_id, JSON.stringify(update), Date.now()).run();
+  ).bind(update.update_id, stored(update), Date.now()).run();
   return true;
 }
 
@@ -64,7 +71,7 @@ export async function acceptUpdate(env, update) {
     env.DB.prepare(
       `INSERT INTO webhook_updates (update_id, payload, received_at, state, started_at)
        VALUES (?, ?, ?, 'processing', ?) ON CONFLICT(update_id) DO NOTHING`
-    ).bind(update.update_id, JSON.stringify({ ...update, _claimId: claimId }), now, now),
+    ).bind(update.update_id, stored({ ...update, _claimId: claimId }), now, now),
   ];
   const learn = learnsSender(env, update);
   if (learn) statements.push(rememberMemberStatement(env, updateChat(update).id, updateFrom(update), now, { gated: true }));
