@@ -3,7 +3,7 @@
 
 import { sendMessage, sendPrivate, deleteMessage, esc, mentionHtml, okButton, messageIsGone,
          retimeSentMessage, RECEIPT_TTL_MS, SENT_TTL_MS, msgRef, editMessage } from './tg.js';
-import { nextOccurrence, advanceOccurrence, deferQuietHours } from './time.js';
+import { nextOccurrence, advanceOccurrence, deferQuietHours, localParts } from './time.js';
 import { ParseError } from './parse.js';
 import { isScored, CREDIT_SEP } from './household.js';
 import { deleteNag, nagChat, nagRef, showPausedCard, editNag, sendNag, deleteNagRef,
@@ -150,6 +150,12 @@ export function reminderInsert(env, chatId, p, by, { gated = false } = {}) {
 // reply racing this one loses the conditional delete) and the chore inserted
 // in one transaction, one round trip. Null when the claim was lost.
 export async function createFromDraft(env, draft, p, by, tz) {
+  // A month interval with no stated day repeats on its first fire's, as
+  // parseRemind does for a typed time: without a day every hop re-clamps from
+  // the last one, and "the 31st" walks down to the 28th and stays there.
+  if (p.kind === 'interval' && p.detail?.months && p.detail.dom == null && p.firstFireAt != null) {
+    p = { ...p, detail: { ...p.detail, dom: localParts(p.firstFireAt, tz).d } };
+  }
   const [claim, ins] = await env.DB.batch([
     env.DB.prepare('DELETE FROM drafts WHERE id = ? AND chat_id = ?').bind(draft.id, draft.chat_id),
     reminderInsert(env, draft.chat_id, p, by, { gated: true }),

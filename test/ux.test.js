@@ -515,6 +515,15 @@ describe('chat UX', () => {
     }
   });
 
+  it('still reads a command with punctuation after it', async () => {
+    const env = { BOT_TOKEN: 'token', ALLOWED_CHATS: '1', DB: dbForDashboard() };
+    await handleUpdate(env, {
+      message: { message_id: 5, chat: { id: 1 }, from: { id: 2, first_name: 'Nick' }, text: '/help!' },
+    });
+    // The help itself: requiring a space after the name ignored it outright.
+    expect(calls.find((c) => c.url.endsWith('/sendMessage')).body.text).toContain('Latte &amp; Mocha');
+  });
+
   it('still reads a command whose text starts on the next line', async () => {
     const env = { BOT_TOKEN: 'token', ALLOWED_CHATS: '1', DB: dbForDashboard() };
     await handleUpdate(env, {

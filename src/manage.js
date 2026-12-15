@@ -442,7 +442,9 @@ async function choreActionsMarkup(env, r, tz) {
   rows.push([{ text: '✏️ Edit details', callback_data: `m:edit:${r.id}` }]);
   rows.push([{ text: r.paused ? '▶️ Resume' : '⏸️ Pause', callback_data: `m:${r.paused ? 'resume' : 'pause'}:${r.id}` }]);
   if (r.schedule_kind !== 'once' && r.next_fire_at != null) {
-    rows.push([{ text: '⏭️ Skip next', callback_data: `m:skip:${r.id}` }]);
+    // The slot being skipped rides along, so a double tap skips it once:
+    // the second tap found the chore already moved on and skipped the next.
+    rows.push([{ text: '⏭️ Skip next', callback_data: `m:skip:${r.id}:${r.next_fire_at.toString(36)}` }]);
   }
   rows.push([{ text: '🗑️ Delete…', callback_data: `m:delete:${r.id}` }]);
   rows.push([
@@ -463,7 +465,8 @@ function renderManager(env, cb, markup) {
 export async function handleManageCallback(env, cb) {
   const manage = (cb.data || '').match(/^m:(list|close)$/);
   const manageItem = (cb.data || '').match(/^m:(item|edit|pause|resume|skip|done|doneall|doneby|delete|confirm):(\d+)$/)
-    || (cb.data || '').match(/^m:(doneas):(\d+):(\d+)$/);
+    || (cb.data || '').match(/^m:(doneas):(\d+):(\d+)$/)
+    || (cb.data || '').match(/^m:(skip):(\d+):([0-9a-z]{1,12})$/);
   if (!manage && !manageItem) return answerCallback(env, cb.id, '');
   // The pin check and the chore are one round trip.
   const [pin, picked] = await env.DB.batch([
@@ -534,8 +537,17 @@ export async function handleManageCallback(env, cb) {
     return answerCallback(env, cb.id, action === 'pause' ? 'Paused ⏸️' : 'Resumed ▶️');
   }
   if (action === 'skip') {
+    // A Skip drawn since 15 Dec 2026 names its slot; an older one has none.
+    const slot = manageItem[3] != null ? parseInt(manageItem[3], 36) : null;
+    if (slot != null && r.next_fire_at !== slot && r.schedule_kind !== 'once' && r.next_fire_at != null) {
+      return answerCallback(env, cb.id, `Already moved on — next ${fmtWhen(r.next_fire_at, tz)}`);
+    }
     const next = await skipNext(env, r, tz);
     if (next === 'once') return answerCallback(env, cb.id, 'One-off chores cannot be skipped.');
+    // Lost the swap: the cron fired the slot, or a twin of this tap landing
+    // at the same moment skipped it. A stamped tap can't tell which, so it
+    // says what is true either way.
+    if (next == null && slot != null) return answerCallback(env, cb.id, 'Already moved on — see the board.');
     if (next == null) return answerCallback(env, cb.id, JUST_FIRED);
     return answerCallback(env, cb.id, `Skipped ⏭️ — next ${fmtWhen(next, tz)}`);
   }

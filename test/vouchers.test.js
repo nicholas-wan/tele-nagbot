@@ -320,6 +320,18 @@ describe('/addcdc in the group', () => {
     expect(logs.join('\n')).not.toContain(SG60);
   });
 
+  // 15 Dec 2026: a command needed a space after its name, so "/addcdc:<link>"
+  // was neither a command nor let through to the link check, and the link
+  // stayed in the group with nobody told.
+  it('takes the link off the group when punctuation follows the command', async () => {
+    for (const [i, form] of [':', ',', '.'].entries()) {
+      calls.length = 0;
+      await webhook({ update_id: 900 + i, ...groupMessage(`/addcdc${form}${link(SG60)}`) });
+      expect(calls.some((c) => c.method === 'deleteMessage' && c.body.message_id === 41), form).toBe(true);
+    }
+    expect(inbox()).not.toContain(SG60);
+  });
+
   it('treats a link inside any other message as an add, so it never becomes a chore', async () => {
     await webhook(groupMessage(`/chore spend these ${link(JAN)} 7pm`));
     expect(sql.prepare('SELECT COUNT(*) AS n FROM reminders').get().n).toBe(0);

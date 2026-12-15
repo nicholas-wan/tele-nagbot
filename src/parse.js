@@ -182,7 +182,10 @@ export function parseRemind(argsRaw, fullText, entities, nowMs, tz, nicknames = 
   // an event on the wrong day entirely. The numeric form keeps the prefix, so
   // prose like "split 3/4 of the boxes" stays prose.
   // A typed year ("5 jan 2027", "jan 5, 2027", "5/1/2027") is part of the
-  // date; it used to be left behind in the chore's name, and ignored.
+  // date; it used to be left behind in the chore's name, and ignored. Only
+  // last year, this year or next year count: any other number is more likely
+  // a time ("13 sep 2030" for 8:30pm) or an amount ("2 jan 2050 pcs") than a
+  // chore years away, and stays in the text as it always did.
   const YEAR = '(?:,?\\s+(20\\d{2})\\b)?';
   const dateM =
     args.match(new RegExp(`\\b${startPrefix}?(\\d{1,2})(?:st|nd|rd|th)?\\s+(${MON_WORD})\\b\\.?${YEAR}`, 'i'))
@@ -197,7 +200,9 @@ export function parseRemind(argsRaw, fullText, entities, nowMs, tz, nicknames = 
       : MONTHS[b.slice(0, 3)] !== undefined ? MONTHS[b.slice(0, 3)]
       : +b - 1;
     if (dom >= 1 && dom <= 31 && mon >= 0 && mon <= 11) {
-      const y = dateM[3] ? +dateM[3] : null;
+      const thisYear = localParts(nowMs, tz).y;
+      const typedYear = dateM[3] ? +dateM[3] : null;
+      const y = typedYear != null && Math.abs(typedYear - thisYear) <= 1 ? typedYear : null;
       // "31 apr" used to roll over to 1 May, and "starting 31 jun" moved a
       // chore's whole cadence: a date that doesn't exist is refused. 29 Feb
       // without a year is checked once its year is known (startYear).
@@ -205,7 +210,7 @@ export function parseRemind(argsRaw, fullText, entities, nowMs, tz, nicknames = 
         throw new ParseError(`There's no ${dom} ${MONTH_SHORT[mon]}${y ? ` ${y}` : ''}.`);
       }
       fromDate = y ? { dom, mon, y } : { dom, mon };
-      args = args.replace(dateM[0], ' ');
+      args = args.replace(dateM[0], typedYear != null && y == null ? ` ${typedYear} ` : ' ');
     }
   }
 
@@ -487,14 +492,15 @@ export function parseRemind(argsRaw, fullText, entities, nowMs, tz, nicknames = 
     const text = cleanText(args);
     if (text) {
       validateText(text);
-      // A months interval re-clamps from a fixed day of the month each hop, and
-      // that day is decided here — not after a time arrives. Handing the wizard
-      // a bare { months: 1 } reintroduced the February drift the moment the
-      // draft became a chore, so the anchor rides along in the partial: the
-      // stated start date's day if there is one ("rent monthly tomorrow":
-      // tomorrow's), else today's.
-      if (kind === 'interval' && detail.months) {
-        detail.dom ??= fromDate ? fromDate.dom : onDate ? onDate.d : localParts(nowMs, tz).d;
+      // A months interval re-clamps from a fixed day of the month each hop. A
+      // stated day rides along in the partial: "on the 31st", a start date, or
+      // "tomorrow" ("rent monthly tomorrow" is tomorrow's day). With none,
+      // the day is the first fire's, as for a typed time (below), and the
+      // chore takes it when it is made (createFromDraft): defaulting to
+      // today's here put "rent monthly" answered at noon with 8am a whole
+      // month out, where "rent monthly 8am" typed at noon starts tomorrow.
+      if (kind === 'interval' && detail.months && (fromDate || onDate)) {
+        detail.dom ??= fromDate ? fromDate.dom : onDate.d;
       }
       // Rotation is set on the detail only once a time is found, below, so
       // "/chore rotate dishes daily" reached the wizard without it and became
@@ -659,8 +665,11 @@ const NEAR_YEAR_MS = 92 * 86400000;
 // starting 5 jan" typed on 20 Dec began at once.
 //   A recurring chore's date is this year's — a passed one is the anchor its
 //   cadence counts from — unless next year's is under three months off ("2
-//   jan" in late December), or last year's was under three months ago
-//   ("starting 20 dec" typed in January is the cadence begun last month).
+//   jan" in late December). An interval's date may also be last year's, when
+//   that was under three months ago: "every 2 weeks starting 20 dec" typed in
+//   January is the fortnight begun last month. Not so for daily, weekly and
+//   monthly chores, whose start date can only hold them back: last year's
+//   would mean "start now", the one thing the date wasn't typed for.
 //   A one-off's date is the next one ahead. One that passed within the last
 //   three months is refused, not taken as next year's: "call 15 dec 9am" sent
 //   at 10am on the 15th quietly became a call a year away.
@@ -686,7 +695,7 @@ export function startYear(date, kind, nowMs, tz, h = null, mi = 0) {
       }
     } else if (thisYear <= nowMs && at(y + 1) - nowMs <= NEAR_YEAR_MS) {
       y += 1;
-    } else if (thisYear > nowMs && nowMs - at(y - 1) <= NEAR_YEAR_MS) {
+    } else if (kind === 'interval' && thisYear > nowMs && nowMs - at(y - 1) <= NEAR_YEAR_MS) {
       y -= 1;
     }
   }

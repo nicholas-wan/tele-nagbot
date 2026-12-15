@@ -9,6 +9,7 @@ import { fireReminder } from '../src/firing.js';
 import { nagGap } from '../src/nag.js';
 import { parseRemind, ParseError } from '../src/parse.js';
 import { handleUpdate } from '../src/handlers.js';
+import { acceptUpdate, runClaimedUpdate } from '../src/updates.js';
 import { applyEditorChoice } from '../src/manage.js';
 import { zonedEpoch, nextOccurrence, localParts } from '../src/time.js';
 import { d1 } from './d1.js';
@@ -181,6 +182,20 @@ describe('the Mini App', () => {
     expect(sql.prepare('SELECT text FROM reminders').get().text).toBe('trash');
   });
 
+  it('refuses a body too big to be a form when no length is declared', async () => {
+    const big = new TextEncoder().encode(JSON.stringify({ text: `trash 7pm daily ${'x'.repeat(20000)}` }));
+    const tasks = [];
+    const signed = { auth_date: String(Math.floor(Date.now() / 1000)), start_param: 'g1', user: JSON.stringify(nick) };
+    signed.hash = await signInitData('test', signed);
+    const response = await worker.fetch(new Request('https://nag.test/api/app/chores', {
+      method: 'POST', duplex: 'half',
+      headers: { Authorization: `tma ${new URLSearchParams(signed)}`, 'Content-Type': 'application/json' },
+      body: new ReadableStream({ start(c) { c.enqueue(big); c.close(); } }),
+    }), env, { waitUntil: (task) => tasks.push(task) });
+    expect(response.status).toBe(413);
+    expect(calls.filter((c) => c.method === 'getChatMember')).toHaveLength(0);
+  });
+
   it('treats a body that is not an object as empty', async () => {
     const res = await post('chores', 'null');
     expect(res.ok).toBe(false);
@@ -222,6 +237,28 @@ describe('a start date', () => {
   it('typed in January for late December is the cadence begun last month', () => {
     // 20 Dec, 3 Jan, 17 Jan: not a chore that waits eleven months to start.
     expect(sgt(parsedAt('2027-01-10T12:00', 'bins every 2 weeks starting 20 dec 9am').firstFireAt)).toBe('2027-01-17T09:00');
+  });
+
+  it('reads a number after a date as its year only when it is last, this or next year', () => {
+    // "2030" is as likely 8:30pm as the year 2030, and "2050 pcs" an amount:
+    // they stay in the text, as they did before typed years were read.
+    try {
+      parsedAt('2026-12-15T12:00', 'dinner 13 sep 2030');
+      expect.unreachable();
+    } catch (e) {
+      expect(e.partial.text).toBe('dinner 2030');
+      expect(e.partial.date).toEqual({ dom: 13, mon: 8, y: 2027 });
+    }
+    const r = parsedAt('2026-12-15T12:00', 'order 2 jan 2050 pcs 9am');
+    expect(r.text).toBe('order 2050 pcs');
+    expect(sgt(r.firstFireAt)).toBe('2027-01-02T09:00');
+    expect(sgt(parsedAt('2026-12-15T12:00', 'transfer 5 jan 2000 sgd 9am').firstFireAt)).toBe('2027-01-05T09:00');
+  });
+
+  it('never moves a daily, weekly or monthly start date back a year', () => {
+    // Last year's would mean "start now": the date can only hold them back.
+    expect(sgt(parsedAt('2027-03-01T12:00', 'water plants daily starting 15 dec 9am').firstFireAt)).toBe('2027-12-15T09:00');
+    expect(sgt(parsedAt('2027-02-01T12:00', 'gym every mon starting 1 dec 9am').firstFireAt)).toBe('2027-12-06T09:00');
   });
 
   it('keeps a passed anchor this year when next year’s is still months off', () => {
@@ -275,13 +312,24 @@ describe('the wizard', () => {
   };
   const made = () => sql.prepare('SELECT * FROM reminders ORDER BY id DESC LIMIT 1').get();
 
-  it('starts a month interval on its day of the month', async () => {
-    // Wed 25 Nov, noon: 8am today has gone. It used to nag tomorrow, the 26th,
-    // and then on the 25th of each month after.
+  it('starts a month interval as the typed form does, and repeats on that day', async () => {
+    // Wed 25 Nov, noon: 8am today has gone, so tomorrow, the 26th, as
+    // "/chore rent monthly 8am" would. It used to nag on the 26th and then on
+    // the 25th of each month after.
     await say('/chore rent monthly');
     await tap(`w:${draft().id}:h8`);
-    expect(sgt(made().next_fire_at)).toBe('2026-12-25T08:00');
-    expect(JSON.parse(made().schedule_detail)).toMatchObject({ months: 1, dom: 25 });
+    expect(sgt(made().next_fire_at)).toBe('2026-11-26T08:00');
+    expect(JSON.parse(made().schedule_detail)).toMatchObject({ months: 1, dom: 26 });
+    const typed = parseRemind('rent monthly 8am', 'x', [], NOW, TZ);
+    expect(typed.firstFireAt).toBe(made().next_fire_at);
+    expect(typed.detail.dom).toBe(26);
+  });
+
+  it('starts a month interval with a stated day on that day', async () => {
+    await say('/chore rent monthly starting 1 dec');
+    await tap(`w:${draft().id}:h8`);
+    expect(sgt(made().next_fire_at)).toBe('2026-12-01T08:00');
+    expect(JSON.parse(made().schedule_detail)).toMatchObject({ months: 1, dom: 1 });
   });
 
   it('gives "monthly tomorrow" tomorrow’s day of the month', async () => {
@@ -344,5 +392,79 @@ describe('a time a spring-forward skips', () => {
       }
       expect(fires).toBeGreaterThanOrEqual(365);
     }
+  });
+});
+
+describe('a double tap', () => {
+  const yx = { id: 3, first_name: 'Yx', username: 'Dodgerblueee' };
+  const tap = (data, messageId) => handleUpdate(env, { callback_query: {
+    id: 'cb', data, from: yx, message: { chat: { id: 1 }, message_id: messageId, text: 'x' },
+  } });
+  const toast = () => calls.filter((c) => c.method === 'answerCallbackQuery').at(-1).body.text;
+  const markup = () => calls.filter((c) => c.method === 'editMessageReplyMarkup').at(-1).body.reply_markup;
+  const button = (prefix) => markup().inline_keyboard.flat().find((b) => b.callback_data.startsWith(prefix));
+
+  it('on ⏭️ Skip next skips one date, not two', async () => {
+    sql.exec('UPDATE settings SET dashboard_msg_id = 50 WHERE chat_id = 1');
+    const tonight = NOW + 8 * HOUR;
+    chore({ detail: '{"h":20,"mi":0}', next: tonight });
+    await tap('m:item:8', 50);
+    const skip = button('m:skip:').callback_data;
+    expect(skip).toBe(`m:skip:8:${tonight.toString(36)}`);
+    await tap(skip, 50);
+    expect(row().next_fire_at).toBe(tonight + DAY);
+    expect(toast()).toMatch(/^Skipped/);
+    await tap(skip, 50);
+    expect(row().next_fire_at).toBe(tonight + DAY);
+    expect(toast()).toMatch(/^Already moved on — next/);
+    // A Skip drawn before the stamp still skips, as it always did.
+    await tap('m:skip:8', 50);
+    expect(row().next_fire_at).toBe(tonight + 2 * DAY);
+  });
+
+  it('on a snooze preset spends one snooze, not two', async () => {
+    chore();
+    sql.prepare(`INSERT INTO firings (id, reminder_id, chat_id, reminder_text, fired_at, state, nag_count,
+      next_nag_at, last_message_id, scored) VALUES (5, 8, 1, 'dishes', ?, 'nagging', 0, ?, 700, 1)`)
+      .run(NOW - HOUR, NOW + 15 * MIN);
+    await tap('s:5', 700);
+    const hour = button('z:5:60').callback_data;
+    expect(hour).toBe('z:5:60:0');
+    await tap(hour, 700);
+    await tap(hour, 700);
+    const used = () => sql.prepare('SELECT snoozes_used FROM firings WHERE id = 5').get().snoozes_used;
+    expect(used()).toBe(1);
+    expect(toast()).toMatch(/^Already snoozed until/);
+    // An older menu's preset carries no count and is taken as is.
+    await tap('z:5:30', 700);
+    expect(used()).toBe(2);
+  });
+});
+
+describe('the update inbox', () => {
+  const nick = { id: 2, first_name: 'Nick', username: 'nicholaswan' };
+  const update = (id, text) => ({ update_id: id, message: {
+    message_id: id, chat: { id: 1, type: 'supergroup' }, from: nick, text,
+  } });
+  const stored = (id) => sql.prepare('SELECT state, payload FROM webhook_updates WHERE update_id = ?').get(id);
+
+  it('keeps no message text once an update is handled, and still turns away its repeat', async () => {
+    const u = update(77, 'see you at the clinic at 3');
+    expect(await acceptUpdate(env, u)).toBe('claimed');
+    expect(stored(77).payload).toContain('clinic');
+    await runClaimedUpdate(env, u);
+    expect(stored(77)).toEqual({ state: 'done', payload: '{}' });
+    expect(await acceptUpdate(env, u)).toBe('duplicate');
+  });
+
+  it('keeps a failed update’s payload for diagnosis', async () => {
+    let down = false;
+    env.DB = d1(sql, (q) => { if (down && !/webhook_updates/.test(q)) throw new Error('D1 down'); });
+    const u = update(78, '/list');
+    expect(await acceptUpdate(env, u)).toBe('claimed');
+    down = true;
+    await expect(runClaimedUpdate(env, u)).rejects.toThrow('D1 down');
+    expect(stored(78).state).toBe('failed');
+    expect(stored(78).payload).toContain('/list');
   });
 });

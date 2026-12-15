@@ -318,12 +318,15 @@ describe('fortnightly weekdays and calendar start dates', () => {
     }
   });
 
-  it('falls back to today\'s day of month when no start date is stated', () => {
+  // Since 15 Dec 2026 a day nobody stated is left to the first fire, as for a
+  // typed time ("descale every 2 months 9am", above): the chore takes it when
+  // the wizard makes it (createFromDraft, test/audit-fixes.test.js).
+  it('leaves the day of month to the first fire when none is stated', () => {
     try {
       p('descale every 3 months'); // now: Fri 14 Aug 2026, noon SGT
       expect.unreachable();
     } catch (e) {
-      expect(e.partial.detail).toMatchObject({ months: 3, dom: 14 });
+      expect(e.partial.detail).toEqual({ months: 3 });
       expect(e.partial.date).toBeUndefined();
     }
   });

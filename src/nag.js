@@ -125,8 +125,13 @@ export const SNOOZE_CODES = ['30', '60', '120', '180', '360', 't', 'day', 'w1', 
 // (and so the expiry) forward with the nag, rather than snoozes inside it.
 export const POSTPONE_DAYS = { day: 1, w1: 7, w2: 14 };
 
-export function snoozeButtons(firingId, tz) {
-  const z = (label, code) => ({ text: label, callback_data: `z:${firingId}:${code}` });
+// `used` is the firing's snoozes_used as the menu was drawn. It rides in each
+// preset's callback, and the snooze is taken only while the count is still
+// that: a double tap on "1h" used to spend two of the three snoozes.
+export function snoozeButtons(firingId, tz, used = null) {
+  const z = (label, code) => ({
+    text: label, callback_data: `z:${firingId}:${code}${used != null && code !== 'b' ? `:${used}` : ''}`,
+  });
   // The next 9pm: tonight's until it has passed, then tomorrow's.
   const now = Date.now();
   const nine = nextOccurrence('daily', { h: 21, mi: 0 }, now, tz);

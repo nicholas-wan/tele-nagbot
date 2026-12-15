@@ -247,10 +247,11 @@ function constrainedFirstFire(draft, kind, detail, now, tz) {
 }
 
 // An interval's first fire with no date to start on, the parser's rule: a
-// month interval on its day of the month (the draft always carries one), a
-// day interval at the next h:mi slot. Month intervals took the next slot too,
-// so "rent monthly" answered at 10pm on the 15th first nagged on the 16th and
-// then on the 15th of every month after.
+// month interval with a stated day on that day, anything else at the next h:mi
+// slot. A month interval with no day then repeats on its first fire's day
+// (createFromDraft). Month intervals with a stated day took the next slot too,
+// so "rent on the 15th monthly" answered on the 15th at 10pm nagged on the
+// 16th and then on the 15th of every month after.
 function intervalFirstFire(detail, now, tz) {
   return detail.months && detail.dom != null
     ? nextOccurrence('monthly', { dom: detail.dom, h: detail.h, mi: detail.mi || 0 }, now, tz)

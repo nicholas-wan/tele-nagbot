@@ -35,11 +35,14 @@ let botUsername = null;
 
 const NOT_YOUR_NAG = 'That nag is someone else\'s 🙈';
 
-// A command is "/word", optionally "@bot", then a space or the end, as
-// Telegram's own clients read one. Without the space rule "/r/singapore is
-// great" was the unknown command /r: answered "Unknown command" and deleted
-// from the group, though nobody had typed a command at all.
-const COMMAND = /^\/(\w+)(?:@(\w+))?(?:\s+([\s\S]*))?$/;
+// A command is "/word", optionally "@bot", and then anything but another
+// "/" or letter. Without that rule "/r/singapore is great" was the unknown
+// command /r: answered "Unknown command" and deleted from the group, though
+// nobody had typed a command at all. Punctuation may follow ("/list.",
+// "/addcdc:<link>"): requiring a space there left a voucher link in the
+// group, since the voucher check below then let the message through and
+// nothing handled it.
+const COMMAND = /^\/(\w+)(?:@(\w+))?(?![\w/])\s*([\s\S]*)$/;
 
 // A typed Done, as a reply to a nag or on its own: "done", "Done!", "done 👍",
 // "done together", "done with yx", or a bare ✅ (only as a reply). Only the
@@ -205,7 +208,9 @@ export async function handleUpdate(env, update, { memberRecorded = false } = {})
   // the pinned board. Only the voucher commands handle their own.
   // "/addcdc@SomeOtherBot <link>" is not ours to handle, but its link still
   // leaves the group: only a bare voucher command skips this.
-  const typed = String(msg.text || '').match(/^\/(\w+)(@\w+)?/);
+  // The same reading of a command as the dispatch below, so a message this
+  // passes over as a voucher command is one that reaches the voucher command.
+  const typed = String(msg.text || '').match(COMMAND);
   const voucherCommand = typed && !typed[2] && VOUCHER_COMMANDS.has(typed[1].toLowerCase());
   if (!voucherCommand && (hasVoucherLink(msg) || wasRedacted(msg))) {
     const ctx = replyCtx(env, chat.id, msg.from && msg.from.id, { replyEphemeralId: msg.ephemeral_message_id || null });
@@ -1238,7 +1243,9 @@ async function handleCallback(env, cb) {
   }
 
   // Snooze preset picked (or Back to the main buttons).
-  const zm = data.match(/^z:(\d+):(\w+)$/);
+  // A preset drawn since 15 Dec 2026 carries the snooze count it was drawn
+  // at (snoozeButtons); one from an older menu has none and is taken as is.
+  const zm = data.match(/^z:(\d+):([a-z0-9]+)(?::(\d+))?$/);
   if (zm) {
     if (!SNOOZE_CODES.includes(zm[2])) return answerCallback(env, cb.id, 'That option is not on this menu.');
     if (zm[2] === 'b') {
@@ -1259,7 +1266,7 @@ async function handleCallback(env, cb) {
       }
       return answerCallback(env, cb.id, '');
     }
-    return snoozeTapped(env, cb, +zm[1], zm[2]);
+    return snoozeTapped(env, cb, +zm[1], zm[2], zm[3] != null ? +zm[3] : null);
   }
 
   const m = data.match(/^([dsb]):(\d+)$/);
@@ -1291,9 +1298,9 @@ async function handleCallback(env, cb) {
     // into a live nag, since Back reads the card's own text to pick a keyboard.
     // firingCard picks the text, so an overdue chore keeps its ⏰ line.
     const [html] = firingCard(reminder, firing, tz);
-    await editNag(env, firing, html, snoozeButtons(firing.id, tz));
+    await editNag(env, firing, html, snoozeButtons(firing.id, tz, firing.snoozes_used));
   } else {
-    await editReplyMarkup(env, nagChat(firing), cb.message.message_id, snoozeButtons(firing.id, tz));
+    await editReplyMarkup(env, nagChat(firing), cb.message.message_id, snoozeButtons(firing.id, tz, firing.snoozes_used));
   }
   return answerCallback(env, cb.id, '');
 }
@@ -1370,7 +1377,7 @@ async function doneTapped(env, cb, firingId, together) {
 // toast is one round trip after the intake, as Done's is. The refusals the old
 // reads made (another chat, another member's private nag, no snoozes left,
 // already handled) are the claim's conditions, and its read-back says which.
-async function snoozeTapped(env, cb, firingId, code) {
+async function snoozeTapped(env, cb, firingId, code, drawnAt = null) {
   const chatId = cb.message.chat.id;
   // The timezone decides the time only for a postponement and "9pm"; for the
   // others it is only needed for the toast, so it is read beside the write.
@@ -1399,8 +1406,9 @@ async function snoozeTapped(env, cb, firingId, code) {
     env.DB.prepare(
       `UPDATE firings SET snoozes_used = snoozes_used + 1, ${set.sql}, snoozed_by = ?
        WHERE id = ? AND chat_id = ? AND state = 'nagging' AND snoozes_used < ?
-         AND (last_message_ephemeral = 0 OR nag_user_id IS NULL OR nag_user_id = ?)`
-    ).bind(...set.args, by, firingId, chatId, MAX_SNOOZES, cb.from.id),
+         AND (last_message_ephemeral = 0 OR nag_user_id IS NULL OR nag_user_id = ?)
+         AND (? IS NULL OR snoozes_used = ?)`
+    ).bind(...set.args, by, firingId, chatId, MAX_SNOOZES, cb.from.id, drawnAt, drawnAt),
     env.DB.prepare('SELECT * FROM firings WHERE id = ? AND chat_id = ?').bind(firingId, chatId),
     env.DB.prepare(
       `SELECT r.* FROM reminders r JOIN firings f ON f.reminder_id = r.id AND r.chat_id = f.chat_id
@@ -1412,6 +1420,12 @@ async function snoozeTapped(env, cb, firingId, code) {
   if (!res.meta.changes || !firing) {
     if (!firing || firing.state !== 'nagging') return answerCallback(env, cb.id, 'Already handled 👍');
     if (!nagBelongsTo(firing, cb.from)) return answerCallback(env, cb.id, NOT_YOUR_NAG);
+    // The same menu tapped again after a snooze landed: not a second snooze.
+    if (drawnAt != null && firing.snoozes_used !== drawnAt) {
+      if (!(firing.snoozed_until > now)) return answerCallback(env, cb.id, 'Already handled 👍');
+      const back = fmtWhen(firing.snoozed_until, await zone);
+      return answerCallback(env, cb.id, postpone ? `Already postponed — back ${back} 📅` : `Already snoozed until ${back} 😴`);
+    }
     if (firing.snoozes_used >= MAX_SNOOZES) {
       return answerCallback(env, cb.id, `😾 No snoozes left (${MAX_SNOOZES} used) — time to do it.`);
     }

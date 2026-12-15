@@ -59,9 +59,9 @@ describe('📅 1 week / 📅 2 weeks', () => {
     seedChore(); seedNag();
     await tap('s:5');
     const menu = calls.find((c) => c.url.endsWith('/editMessageReplyMarkup'));
-    const row = menu.body.reply_markup.inline_keyboard.find((r) => r.some((b) => b.callback_data === 'z:5:w1'));
+    const row = menu.body.reply_markup.inline_keyboard.find((r) => r.some((b) => b.callback_data === 'z:5:w1:0'));
     expect(row.map((b) => [b.text, b.callback_data]))
-      .toEqual([['📅 Tomorrow', 'z:5:day'], ['📅 1 week', 'z:5:w1'], ['📅 2 weeks', 'z:5:w2']]);
+      .toEqual([['📅 Tomorrow', 'z:5:day:0'], ['📅 1 week', 'z:5:w1:0'], ['📅 2 weeks', 'z:5:w2:0']]);
   });
 
   // 20 Oct 2026: 3h and 6h, and a 9pm button that says which 9pm it means.
@@ -69,9 +69,9 @@ describe('📅 1 week / 📅 2 weeks', () => {
     seedChore(); seedNag();
     await tap('s:5');
     const menu = calls.find((c) => c.url.endsWith('/editMessageReplyMarkup'));
-    const row = menu.body.reply_markup.inline_keyboard.find((r) => r.some((b) => b.callback_data === 'z:5:180'));
+    const row = menu.body.reply_markup.inline_keyboard.find((r) => r.some((b) => b.callback_data === 'z:5:180:0'));
     expect(row.map((b) => [b.text, b.callback_data]))
-      .toEqual([['3h', 'z:5:180'], ['6h', 'z:5:360'], ['🌙 9pm today', 'z:5:t']]);
+      .toEqual([['3h', 'z:5:180:0'], ['6h', 'z:5:360:0'], ['🌙 9pm today', 'z:5:t:0']]);
   });
 
   it('postpone a one-off by a week, expiry window and all', async () => {

@@ -108,6 +108,11 @@ export async function acceptUpdate(env, update) {
 // Handles an update this delivery has claimed, and records how it ended. The
 // pinned board is redrawn once, after the work (deferBoards), and whatever
 // happened: a handler that failed half way may still have changed a chore.
+// A finished update keeps its row, which is what turns away Telegram's
+// repeats, but not its payload: the bot is a group admin, so that was the
+// full text of every message in the group, kept a week and copied into every
+// backup, for nothing — only a pending or interrupted update is ever read
+// back. A failed one keeps its payload, for diagnosis.
 export async function runClaimedUpdate(env, update, { memberRecorded = false } = {}) {
   const scoped = deferBoards(env);
   try {
@@ -122,7 +127,7 @@ export async function runClaimedUpdate(env, update, { memberRecorded = false } =
   await Promise.all([
     flushBoards(scoped),
     env.DB.prepare(
-      "UPDATE webhook_updates SET state = 'done', finished_at = ? WHERE update_id = ? AND state = 'processing'"
+      "UPDATE webhook_updates SET state = 'done', finished_at = ?, payload = '{}' WHERE update_id = ? AND state = 'processing'"
     ).bind(Date.now(), update.update_id).run(),
   ]);
 }
