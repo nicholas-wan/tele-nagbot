@@ -665,6 +665,14 @@ describe('in a DM', () => {
     expect(inbox()).not.toContain(SG60);
   });
 
+  it('takes a /vouchers subcommand from a member, arguments and all', async () => {
+    await webhook(dmMessage(link(JAN)));
+    const jan = sql.prepare('SELECT id FROM voucher_links').get().id;
+    await webhook({ update_id: 950, ...dmMessage(`/vouchers name ${jan} Mum`) });
+    expect(sql.prepare('SELECT label FROM voucher_links WHERE id = ?').get(jan).label).toBe('Mum');
+    expect(privateSends().at(-1).body.text).toContain('now shows as <b>Mum</b>');
+  });
+
   it('ignores a stranger and fetches nothing', async () => {
     await webhook(dmMessage(`/addcdc ${link(SG60)}`, { id: 99, first_name: 'Eve' }));
     expect(calls).toEqual([]);

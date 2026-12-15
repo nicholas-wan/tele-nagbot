@@ -5,6 +5,12 @@ import { localParts, zonedEpoch, nextOccurrence, advanceOccurrence, DAY_NAMES } 
 
 export const DEFAULT_NAGS = [15, 30, 60];
 export const MAX_CHORE_TEXT = 200;
+// What one command may hand the parser: a chore's name (MAX_CHORE_TEXT) and
+// its schedule words. The weekday-list and date patterns cost more than the
+// text grows: a whole Telegram message, 4,096 characters, took up to ~50ms of
+// a Worker's ~10ms CPU budget, and the Mini App's form had no limit at all;
+// 1,000 characters take at most ~4ms.
+export const MAX_REMIND_INPUT = 1000;
 // A nag pace is 1 minute to a day, the range the editor offers.
 export const MAX_NAG_MIN = 1440;
 export const clampNag = (n) => Math.min(MAX_NAG_MIN, Math.max(1, n));
@@ -62,6 +68,9 @@ const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 // nicknames maps a typed shortcut ("nic") to a roster spelling ("@nicholaswan")
 // so an assignee can be named without an @-mention; see household.nicknames.
 export function parseRemind(argsRaw, fullText, entities, nowMs, tz, nicknames = null) {
+  if ([...argsRaw].length > MAX_REMIND_INPUT) {
+    throw new ParseError(`Keep the chore description to ${MAX_CHORE_TEXT} characters or fewer.`);
+  }
   let args = ` ${argsRaw.trim()} `;
   // "/remind to pay tax" and "/remind me to buy milk": the command's own
   // grammar, not the chore. Under /chore, "to do list review" is the chore.
@@ -656,20 +665,26 @@ function validateText(text) {
 const MONTH_DAYS = [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
 const MONTH_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const monthLength = (y, mon) => new Date(Date.UTC(y, mon + 1, 0)).getUTCDate();
-// How near a year's date must be to be the one meant over this year's.
+// How near a passed one-off date must be to be refused, not taken as next
+// year's.
 const NEAR_YEAR_MS = 92 * 86400000;
+// How recently a recurring chore's start date may have passed and still be the
+// one meant, not next year's.
+const RECENT_START_MS = 31 * 86400000;
 
 // The year a start date { dom, mon, y? } means. A typed year is taken as it
 // is. A date without one used to be this calendar year's, always: "bins every
 // 2 weeks starting 2 jan" typed on 31 Dec began the day after, and "every mon
 // starting 5 jan" typed on 20 Dec began at once.
-//   A recurring chore's date is this year's — a passed one is the anchor its
-//   cadence counts from — unless next year's is under three months off ("2
-//   jan" in late December). An interval's date may also be last year's, when
-//   that was under three months ago: "every 2 weeks starting 20 dec" typed in
-//   January is the fortnight begun last month. Not so for daily, weekly and
-//   monthly chores, whose start date can only hold them back: last year's
-//   would mean "start now", the one thing the date wasn't typed for.
+//   A recurring chore's date is the next one ahead (today's counts), unless
+//   it passed within the last month, this year or last: an interval's cycle
+//   began then ("every 2 weeks starting 20 dec" typed on 5 Jan keeps that
+//   fortnight), and a daily, weekly or monthly chore starts now ("gym every
+//   mon starting 1 dec" typed on 16 Dec does not wait a year). Older, the
+//   date means the next one: "service aircon every 3 months starting 15 oct"
+//   typed in January or December is October's (16 Dec 2026, Nicholas). A
+//   passed date used to be this year's anchor whenever it fell, and last
+//   year's for three months into January.
 //   A one-off's date is the next one ahead. One that passed within the last
 //   three months is refused, not taken as next year's: "call 15 dec 9am" sent
 //   at 10am on the 15th quietly became a call a year away.
@@ -693,9 +708,11 @@ export function startYear(date, kind, nowMs, tz, h = null, mi = 0) {
         }
         y += 1;
       }
-    } else if (thisYear <= nowMs && at(y + 1) - nowMs <= NEAR_YEAR_MS) {
-      y += 1;
-    } else if (kind === 'interval' && thisYear > nowMs && nowMs - at(y - 1) <= NEAR_YEAR_MS) {
+    } else if (zonedEpoch(y, date.mon + 1, Math.min(date.dom, monthLength(y, date.mon)), 23, 59, tz) < nowMs) {
+      // This year's day is over.
+      if (nowMs - thisYear > RECENT_START_MS) y += 1;
+    } else if (nowMs - at(y - 1) <= RECENT_START_MS) {
+      // Late December's, typed in early January.
       y -= 1;
     }
   }

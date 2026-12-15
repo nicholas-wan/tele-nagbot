@@ -388,15 +388,22 @@ export async function tryDraftTime(env, msg, ctx, replyRef) {
     // than the next h:mi slot exactly when the reply named a day.
     const named = parsed.firstFireAt > nextOccurrence('daily', { h: detail.h, mi: detail.mi }, now, tz)
       ? parsed.firstFireAt : null;
-    if (kind === 'interval') {
+    const day = named && localParts(named, tz);
+    // From the start of the day named, or from now.
+    const from = named ? zonedEpoch(day.y, day.mo, day.d, 0, 0, tz) - 1 : now;
+    if (kind === 'interval' && !(detail.months && detail.dom != null)) {
       // An interval's first occurrence is the next slot (an interval
       // nextOccurrence would put it a whole gap away), or the day named. A
-      // month interval then repeats on that day.
+      // month interval with no stated day then repeats on that day
+      // (createFromDraft).
       firstFireAt = named || intervalFirstFire(detail, now, tz);
-      if (named && detail.months) detail.dom = localParts(named, tz).d;
+    } else if (kind === 'interval') {
+      // A month interval's stated day of the month wins over a weekday in the
+      // reply, which only says "not before": "rent every 2 months on the
+      // 15th" answered "fri 9am" took Friday's 18th as its day, the 15th lost.
+      firstFireAt = nextOccurrence('monthly', { dom: detail.dom, h: detail.h, mi: detail.mi }, from, tz);
     } else {
-      const p = named && localParts(named, tz);
-      firstFireAt = nextOccurrence(kind, detail, named ? zonedEpoch(p.y, p.mo, p.d, 0, 0, tz) - 1 : now, tz);
+      firstFireAt = nextOccurrence(kind, detail, from, tz);
     }
   }
   // A draft that named a start date starts on it, once the missing time

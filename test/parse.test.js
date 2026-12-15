@@ -281,7 +281,8 @@ describe('fortnightly weekdays and calendar start dates', () => {
   // 31st is only clamped for the short months it passes through.
   it('remembers the intended day of month across a past anchor', () => {
     const sep = Date.UTC(2026, 8, 4, 4, 0); // Fri 4 Sep 2026, noon SGT
-    const s = 'water filter every 1 month starting 31 jan 9am';
+    // 31 Aug, four days ago, is when the cycle began.
+    const s = 'water filter every 1 month starting 31 aug 9am';
     const r = parseRemind(s, `/chore ${s}`, [], sep, 'Asia/Singapore');
     expect(r.text).toBe('water filter');
     expect(r.kind).toBe('interval');
@@ -312,9 +313,9 @@ describe('fortnightly weekdays and calendar start dates', () => {
       expect(e.partial.text).toBe('rent');
       expect(e.partial.kind).toBe('interval');
       expect(e.partial.detail).toMatchObject({ months: 1, dom: 31 });
-      // Its year is settled at parse time: 31 Jan 2027 is over three months
-      // off on 10 Aug, so this year's, the anchor already passed.
-      expect(e.partial.date).toEqual({ dom: 31, mon: 0, y: 2026 });
+      // Its year is settled at parse time: on 10 Aug this year's 31 Jan is
+      // long past, so the date is the next one.
+      expect(e.partial.date).toEqual({ dom: 31, mon: 0, y: 2027 });
     }
   });
 

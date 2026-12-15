@@ -152,13 +152,22 @@ export async function editorPlan(env, r, kind, value, tz, { members = null } = {
       // calendar kinds the slot already says what the household did to it:
       // done early, skipped or postponed puts it past today, and working the
       // slot out again from the rule undid that — 🌅 Done early on tonight's
-      // dishes, then 8pm → 9pm, and the dishes nagged again tonight.
+      // dishes, then 8pm → 9pm, and the dishes nagged again tonight. A slot
+      // that has just fired is past today too, so 8pm → 9pm straight after
+      // the 8pm nag waits for tomorrow's 9pm.
       const f = localParts(r.next_fire_at || now, tz);
       next = zonedEpoch(f.y, f.mo, f.d, hour, minute, tz);
       // The new time has already passed on that date: the next slot after now.
       if (next <= now) {
         next = dated ? nextOccurrence('daily', { h: hour, mi: minute }, now, tz)
           : nextOccurrence(r.schedule_kind, detail, now, tz);
+      } else if (!dated && next - r.next_fire_at > 12 * 3600000) {
+        // Over half a day later than the slot: the slot sat early in its day,
+        // and the evening before is nearer a day after the last nag. A 00:30
+        // chore moved to 23:00 at 10pm is tonight's 23:00, not tomorrow
+        // night's, 46½ hours after its last. When the rule has a slot then.
+        const eve = zonedEpoch(f.y, f.mo, f.d - 1, hour, minute, tz);
+        if (eve > now && nextOccurrence(r.schedule_kind, detail, eve - 1, tz) === eve) next = eve;
       }
     } else {
       next = nextOccurrence(r.schedule_kind, detail, now, tz);
