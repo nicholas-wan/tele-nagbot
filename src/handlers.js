@@ -928,6 +928,13 @@ async function handleCallback(env, cb) {
     const r = await env.DB.prepare('SELECT * FROM reminders WHERE id = ? AND chat_id = ?')
       .bind(+um[1], cb.message.chat.id).first();
     if (!r) return answerCallback(env, cb.id, 'Already gone.');
+    // An add can be taken back for a day, as a Done can, and the confirmation
+    // carrying this button is cleared by then. Anything older is a stale or
+    // forged tap: deleting an established chore with no line in the group is
+    // /delete's job, which says so.
+    if (Date.now() - r.created_at > UNDO_WINDOW_MS) {
+      return answerCallback(env, cb.id, 'Too late to undo that. Use /delete instead.');
+    }
     // Said as soon as it is true; the cards, the line and the board follow.
     const trashId = await removeReminder(env, r, { onClaim: () => answerCallback(env, cb.id, 'Undone') });
     if (trashId == null) return answerCallback(env, cb.id, 'Already gone.');

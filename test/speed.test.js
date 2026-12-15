@@ -504,7 +504,8 @@ describe('round trips before the toast', () => {
     expect((await wavesBeforeToast(`g:${early}`)).waves).toBe(2);
     expect((await wavesBeforeToast(`ne:${early}`)).waves).toBe(2);
     expect(sql.prepare('SELECT next_fire_at FROM reminders WHERE id = 9').get().next_fire_at).toBe(NOW + 14 * HOUR);
-    // Undo a chore, then Restore it.
+    // Undo a chore just added (Undo stops after a day), then Restore it.
+    sql.exec(`UPDATE reminders SET created_at = ${NOW - HOUR} WHERE id = 9`);
     await wavesBeforeToast('u:9');
     const stash = sql.prepare('SELECT id FROM trash ORDER BY id DESC').get().id;
     expect((await wavesBeforeToast(`t:${stash}`)).waves).toBe(2);

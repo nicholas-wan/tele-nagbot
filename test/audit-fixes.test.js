@@ -556,6 +556,35 @@ describe('a double tap', () => {
   });
 });
 
+describe('↩️ Undo on a new chore’s confirmation', () => {
+  // The Mini App and ↩️ Not done already stop after a day; this button had no
+  // limit, so a stale or forged u:<id> deleted any chore of any age, with no
+  // line in the group.
+  const tap = (data) => handleUpdate(env, { callback_query: {
+    id: 'cb', data, from: { id: 3, first_name: 'Yx', username: 'Dodgerblueee' },
+    message: { chat: { id: 1 }, message_id: 600, text: 'x' },
+  } });
+  const toast = () => calls.filter((c) => c.method === 'answerCallbackQuery').at(-1).body.text;
+  const trashed = () => sql.prepare('SELECT COUNT(*) AS n FROM trash').get().n;
+
+  it('is refused a day after the chore was added, and deletes nothing', async () => {
+    chore(); // added 30 days ago
+    await tap('u:8');
+    expect(toast()).toBe('Too late to undo that. Use /delete instead.');
+    expect(row()).toBeTruthy();
+    expect(trashed()).toBe(0);
+  });
+
+  it('still takes back a chore added within the day', async () => {
+    chore();
+    sql.prepare('UPDATE reminders SET created_at = ? WHERE id = 8').run(NOW - 23 * HOUR);
+    await tap('u:8');
+    expect(toast()).toBe('Undone');
+    expect(row()).toBeUndefined();
+    expect(trashed()).toBe(1);
+  });
+});
+
 describe('the update inbox', () => {
   const nick = { id: 2, first_name: 'Nick', username: 'nicholaswan' };
   const update = (id, text) => ({ update_id: id, message: {
