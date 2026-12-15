@@ -8,7 +8,7 @@ import { ParseError } from './parse.js';
 import { isScored, CREDIT_SEP } from './household.js';
 import { deleteNag, nagChat, nagRef, showPausedCard, editNag, sendNag, deleteNagRef,
          completeFiring, isHouseholdDeferred, isOverdue, firingCard, stashStatement, readNested,
-         OVERDUE_NAG_MIN } from './nag.js';
+         OVERDUE_NAG_MIN, nagGap } from './nag.js';
 import { updateDashboard, later, cadence, fmtWhen } from './dashboard.js';
 import { fireReminder } from './firing.js';
 import { coverChildren, uncoverChildren, coverLine } from './nesting.js';
@@ -386,11 +386,10 @@ export async function undoCompletion(env, firing, by, tz, { onClaim, announce = 
     if (!trashed) return { ok: false, why: 'gone' };
     r = JSON.parse(trashed.payload);
   }
-  const intervals = JSON.parse(r.nag_intervals);
   const nextNag = firing.fired_at > now ? firing.fired_at
     : isOverdue(firing, now) ? deferQuietHours(now + OVERDUE_NAG_MIN * 60000, tz)
     : firing.snoozed_until > now ? firing.snoozed_until
-    : deferQuietHours(now + intervals[0] * 60000, tz);
+    : deferQuietHours(now + nagGap(r.nag_intervals) * 60000, tz);
   const claim = await env.DB.prepare(
     `UPDATE firings SET state = 'nagging', done_by = NULL, done_at = NULL, next_nag_at = ?
      WHERE id = ? AND state = 'done' AND done_at = ?
@@ -543,8 +542,7 @@ async function restampLiveNags(env, r, now, tz) {
   const { results } = await env.DB.prepare(
     "SELECT * FROM firings WHERE reminder_id = ? AND state = 'nagging'"
   ).bind(r.id).all();
-  const intervals = JSON.parse(r.nag_intervals);
-  const nextNag = deferQuietHours(now + intervals[0] * 60000, tz);
+  const nextNag = deferQuietHours(now + nagGap(r.nag_intervals) * 60000, tz);
   const restamped = new Map();
   for (const f of results || []) {
     if (isHouseholdDeferred(f, now)) {

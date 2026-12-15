@@ -207,7 +207,7 @@ Schedules read the way people type them: `every mon,thu 8am`, `tue/fri`,
 | `/addcdc <link>` | Track a RedeemSG voucher link (best sent in a DM with the bot) |
 | `/quick` | Bring the quick log pad to the bottom; `/quick add vacuum`, `/quick remove vacuum` change its buttons |
 | `/invite` | A calendar file for an event, with the address detected |
-| `/makestickers`, `/usepack`, `/tagsticker`, `/tags`, `/autotag` | Set up and tag the cat sticker pack |
+| `/makestickers`, `/usepack`, `/tagsticker`, `/tags`, `/autotag`, `/delsticker` | Set up and tag the cat sticker pack |
 | `/help` | Examples and the shortcuts in force |
 
 Commands that name a chore match it by name; a near miss is offered back as a

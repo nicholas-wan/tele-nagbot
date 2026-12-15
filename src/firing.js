@@ -4,7 +4,7 @@
 import { sendMessage, sendPrivate, replyCtx, msgRef, deleteMessage, drainSweepStatements } from './tg.js';
 import { advanceOccurrence, deferQuietHours, weekStart } from './time.js';
 import { isScored, householdNamesFrom, canonName, CREDIT_SEP } from './household.js';
-import { nagButtons, nagHtml, deleteNag, deleteNagRef, nagChat } from './nag.js';
+import { nagButtons, nagHtml, deleteNag, deleteNagRef, nagChat, nagGap } from './nag.js';
 import { updateDashboard } from './dashboard.js';
 import { sendRandomSticker } from './stickers.js';
 
@@ -19,7 +19,11 @@ export async function fireReminder(env, r, now, tz) {
   // to fall back on — NULLing at claim would kill it permanently — so it
   // takes a short lease instead, and only a completed fire finalizes to NULL.
   const detail = JSON.parse(r.schedule_detail);
-  const next = advanceOccurrence(r.schedule_kind, detail, r.next_fire_at, now, tz);
+  // From the slot or now, whichever is later: a chore added in the half
+  // second before its slot is fired early (fireIfDue's 500ms), and advancing
+  // from that "now" landed on the very slot being fired, so the next tick
+  // nagged the same occurrence a second time.
+  const next = advanceOccurrence(r.schedule_kind, detail, r.next_fire_at, Math.max(now, r.next_fire_at), tz);
   const claimTo = next != null ? next : now + ONCE_LEASE_MS;
   const release = () => env.DB.prepare(
     'UPDATE reminders SET next_fire_at = ? WHERE id = ? AND next_fire_at = ?'
@@ -35,9 +39,16 @@ export async function fireReminder(env, r, now, tz) {
   // and fire the occurrence twice. If this one committed before its answer was
   // lost, a one-off's lease runs out and it fires again; a recurring chore
   // drops that one nag, as a crash mid-fire always did.
+  // The claim also checks the chore is still unpaused and the household not on
+  // vacation: the cron read both at the top of the tick, and a /pause landing
+  // since must win, as it does for a re-nag's claim. No fire path fires a
+  // paused chore on purpose: resume and wake roll the slot and let the cron
+  // fire it.
   const [claim, stale, members, tally] = await env.DB.batch([
-    env.DB.prepare('UPDATE reminders SET next_fire_at = ? WHERE id = ? AND next_fire_at = ?')
-      .bind(claimTo, r.id, r.next_fire_at),
+    env.DB.prepare(
+      `UPDATE reminders SET next_fire_at = ? WHERE id = ? AND next_fire_at = ? AND paused = 0
+         AND NOT EXISTS (SELECT 1 FROM settings s WHERE s.chat_id = reminders.chat_id AND s.paused_until > ?)`
+    ).bind(claimTo, r.id, r.next_fire_at, now),
     env.DB.prepare("SELECT * FROM firings WHERE reminder_id = ? AND state = 'nagging'").bind(r.id),
     env.DB.prepare('SELECT user_id, username, first_name, last_seen FROM members WHERE chat_id = ?').bind(r.chat_id),
     ...(detail.rotate ? [rotationStatement(env, r.chat_id, tz)] : []),
@@ -82,11 +93,10 @@ export async function fireReminder(env, r, now, tz) {
     for (const f of staleRows) {
       writes.push(env.DB.prepare("DELETE FROM firings WHERE id = ? AND state = 'nagging'").bind(f.id));
     }
-    const intervals = JSON.parse(r.nag_intervals);
     const insertAt = writes.length;
     writes.push(env.DB.prepare(
       'INSERT INTO firings (reminder_id, chat_id, reminder_text, fired_at, next_nag_at, scored) VALUES (?, ?, ?, ?, ?, ?)'
-    ).bind(r.id, r.chat_id, r.text, now, deferQuietHours(now + intervals[0] * 60000, tz),
+    ).bind(r.id, r.chat_id, r.text, now, deferQuietHours(now + nagGap(r.nag_intervals) * 60000, tz),
       r.scored != null ? r.scored : 1));
     if (staleRows.length) {
       writes.push(env.DB.prepare(

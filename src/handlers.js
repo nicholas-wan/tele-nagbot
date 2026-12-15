@@ -35,6 +35,12 @@ let botUsername = null;
 
 const NOT_YOUR_NAG = 'That nag is someone else\'s 🙈';
 
+// A command is "/word", optionally "@bot", then a space or the end, as
+// Telegram's own clients read one. Without the space rule "/r/singapore is
+// great" was the unknown command /r: answered "Unknown command" and deleted
+// from the group, though nobody had typed a command at all.
+const COMMAND = /^\/(\w+)(?:@(\w+))?(?:\s+([\s\S]*))?$/;
+
 // A typed Done, as a reply to a nag or on its own: "done", "Done!", "done 👍",
 // "done together", "done with yx", or a bare ✅ (only as a reply). Only the
 // whole phrase counts — "done?" and "not done ✅?" are people talking.
@@ -112,13 +118,13 @@ async function handleMemberDm(env, update, chat) {
   const msg = update.message || update.edited_message;
   if (!msg || !(msg.text || msg.caption)) return;
   if (update.edited_message && !hasVoucherLink(msg) && !wasRedacted(msg)) return;
-  const command = (msg.text || '').match(/^\/(\w+)(?:@\w+)?\s*([\s\S]*)$/);
+  const command = (msg.text || '').match(COMMAND);
   const name = command ? command[1].toLowerCase() : null;
   if (VOUCHER_COMMANDS.has(name) || hasVoucherLink(msg) || wasRedacted(msg)) {
     const { household, refusal } = await dmHousehold(env, msg.from.id, (id) => chatAllowed(env, id));
     if (household) {
       const place = dmPlace(env, chat.id, household, replyCtx(env, chat.id, msg.from.id));
-      if (name === 'vouchers' || name === 'voucher') return cmdVouchers(env, place, command[2], msg);
+      if (name === 'vouchers' || name === 'voucher') return cmdVouchers(env, place, command[3] || '', msg);
       return cmdAddCdc(env, place, msg);
     }
     if (refusal) return sendMessage(env, chat.id, refusal, null, { noOk: true });
@@ -207,9 +213,9 @@ export async function handleUpdate(env, update, { memberRecorded = false } = {})
   }
   if (!msg.text) return;
   if (!msg.text.startsWith('/')) return handlePlainText(env, msg);
-  const m = msg.text.match(/^\/(\w+)(?:@(\w+))?\s*([\s\S]*)$/);
+  const m = msg.text.match(COMMAND);
   if (!m) return;
-  const [, cmdRaw, atBot, args] = m;
+  const [, cmdRaw, atBot, args = ''] = m;
   // "/list@otherbot" is someone else's command — stay quiet.
   if (atBot) {
     if (!botUsername) {

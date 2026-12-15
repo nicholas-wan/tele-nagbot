@@ -36,16 +36,31 @@ export function localParts(epochMs, tz) {
 }
 
 // Epoch ms for a wall-clock time in tz. Iterative offset correction; converges
-// in one or two steps for every real timezone.
+// in one or two steps for every time that exists.
+//
+// A time that doesn't exist, in the hour a spring-forward skips, never
+// converges, and the last guess used to come back as is: an hour early, or for
+// a zone whose clocks skip midnight (Cairo, Beirut) 23:00 the day before. A
+// daily chore at midnight then found no slot ahead on either day it tried,
+// took itself for a one-off, and stopped. Such a time now reads as the clock
+// does after the jump: 02:30 on a night that skips 02:00–03:00 is 03:30.
 export function zonedEpoch(y, mo, d, h, mi, tz) {
-  let guess = Date.UTC(y, mo - 1, d, h, mi, 0);
+  const want = Date.UTC(y, mo - 1, d, h, mi, 0);
+  const reads = (t) => {
+    const p = localParts(t, tz);
+    return Date.UTC(p.y, p.mo - 1, p.d, p.h, p.mi, p.s);
+  };
+  let guess = want;
   for (let i = 0; i < 3; i++) {
-    const p = localParts(guess, tz);
-    const diff = Date.UTC(y, mo - 1, d, h, mi, 0) - Date.UTC(p.y, p.mo - 1, p.d, p.h, p.mi, p.s);
-    if (diff === 0) break;
+    const diff = want - reads(guess);
+    if (diff === 0) return guess;
     guess += diff;
   }
-  return guess;
+  if (reads(guess) === want) return guess;
+  // The offset in force a day before: before the gap, whatever the zone's
+  // offset (at most ±14h), and the jump is at least months from the last one.
+  const before = want - 86400000;
+  return want - (reads(before) - before);
 }
 
 // Calendar-date arithmetic (weekday of a calendar date is tz-independent).

@@ -17,7 +17,7 @@
 
 import { deleteMessage, esc } from './tg.js';
 import { nextOccurrence, deferQuietHours } from './time.js';
-import { deleteNag, nagChat, firingCard } from './nag.js';
+import { deleteNag, nagChat, firingCard, nagGap } from './nag.js';
 import { redrawNag } from './chores.js';
 import { later, withReply } from './dashboard.js';
 
@@ -205,11 +205,10 @@ export async function uncoverChildren(env, chatId, parentFiringId, tz) {
     for (const f of [...rec.firings].sort((a, b) => b.id - a.id).slice(0, 1)) {
       const r = await env.DB.prepare('SELECT * FROM reminders WHERE id = ?').bind(rec.id).first();
       if (!r) continue;
-      const intervals = JSON.parse(r.nag_intervals);
       const back = {
         ...f, state: 'nagging', last_message_id: null, last_message_ephemeral: 0, last_sticker_id: null,
         fired_at: f.fired_at + hidden,
-        next_nag_at: f.next_nag_at > now ? f.next_nag_at : deferQuietHours(now + intervals[0] * 60000, tz),
+        next_nag_at: f.next_nag_at > now ? f.next_nag_at : deferQuietHours(now + nagGap(r.nag_intervals) * 60000, tz),
       };
       // Put back only while the chore has no newer firing and no live one —
       // checked in the same statement, so a fire landing meanwhile wins.

@@ -1,0 +1,348 @@
+// Regressions for the audit of 15 Dec 2026: each test failed before its fix.
+// Real SQLite behind the D1 shim; Telegram stubbed.
+import { DatabaseSync } from 'node:sqlite';
+import { readFileSync } from 'node:fs';
+import { beforeEach, afterEach, describe, it, expect, vi } from 'vitest';
+import worker from '../src/index.js';
+import { signInitData } from '../src/miniapp-auth.js';
+import { fireReminder } from '../src/firing.js';
+import { nagGap } from '../src/nag.js';
+import { parseRemind, ParseError } from '../src/parse.js';
+import { handleUpdate } from '../src/handlers.js';
+import { applyEditorChoice } from '../src/manage.js';
+import { zonedEpoch, nextOccurrence, localParts } from '../src/time.js';
+import { d1 } from './d1.js';
+
+const TZ = 'Asia/Singapore';
+const MIN = 60000;
+const HOUR = 3600000;
+const DAY = 24 * HOUR;
+const NOW = Date.parse('2026-11-25T12:00:00+08:00'); // a Wednesday, midday
+
+let sql, env, calls, nextId;
+beforeEach(() => {
+  vi.spyOn(Date, 'now').mockReturnValue(NOW);
+  sql = new DatabaseSync(':memory:');
+  sql.exec(readFileSync(new URL('../schema.sql', import.meta.url), 'utf8'));
+  sql.exec('INSERT INTO settings (chat_id) VALUES (1)');
+  sql.exec(`INSERT INTO members (chat_id, user_id, username, first_name, last_seen) VALUES
+    (1, 2, 'nicholaswan', 'Nick', 0), (1, 3, 'Dodgerblueee', 'Yx', 0)`);
+  env = { BOT_TOKEN: 'test', ALLOWED_CHATS: '1', DB: d1(sql) };
+  calls = [];
+  nextId = 500;
+  vi.stubGlobal('fetch', vi.fn(async (url, init) => {
+    const method = String(url).split('/').pop();
+    calls.push({ method, body: JSON.parse(init.body) });
+    const result = method === 'getChatMember' ? { status: 'member' } : { message_id: nextId++ };
+    return new Response(JSON.stringify({ ok: true, result }));
+  }));
+});
+afterEach(() => { sql.close(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+
+function chore({ id = 8, text = 'dishes', kind = 'daily', detail = '{"h":12,"mi":0}', next = NOW,
+  nags = '[15,30,60]', paused = 0 } = {}) {
+  sql.prepare(`INSERT INTO reminders (id, chat_id, display_num, text, schedule_kind, schedule_detail,
+    nag_intervals, next_fire_at, paused, created_at, scored) VALUES (?, 1, ?, ?, ?, ?, ?, ?, ?, ?, 1)`)
+    .run(id, id, text, kind, detail, nags, next, paused, NOW - 30 * DAY);
+  return sql.prepare('SELECT * FROM reminders WHERE id = ?').get(id);
+}
+const row = (id = 8) => sql.prepare('SELECT * FROM reminders WHERE id = ?').get(id);
+const firings = () => sql.prepare('SELECT * FROM firings ORDER BY id').all();
+
+describe('the nag pace', () => {
+  it('is held to a day when typed', () => {
+    const p = parseRemind('trash 7pm daily nag:99999999999999', 'x', [], NOW, TZ);
+    expect(p.nagIntervals).toEqual([1440]);
+    expect(parseRemind('trash 7pm daily nag:0m', 'x', [], NOW, TZ).nagIntervals).toEqual([1]);
+    expect(parseRemind('trash 7pm daily nag:10m', 'x', [], NOW, TZ).nagIntervals).toEqual([10]);
+  });
+
+  it('read from a stored row is a minute to a day, whatever the row holds', () => {
+    expect(nagGap('[15,30,60]')).toBe(15);
+    expect(nagGap('[15,30,60]', 1)).toBe(30);
+    expect(nagGap('[15,30,60]', 9)).toBe(60);
+    expect(nagGap('[99999999999999]')).toBe(1440);
+    expect(nagGap('[0]')).toBe(15);
+    expect(nagGap('[null]')).toBe(15);
+    expect(nagGap('[]')).toBe(15);
+    expect(nagGap('not json')).toBe(15);
+    expect(nagGap('[0.5]')).toBe(1);
+  });
+
+  it('that is huge still lets the chore fire: the next nag is a day out', async () => {
+    const r = chore({ nags: '[99999999999999]' });
+    await fireReminder(env, r, NOW, TZ);
+    const [f] = firings();
+    expect(f.next_nag_at).toBe(NOW + DAY);
+    expect(row().next_fire_at).toBe(NOW + DAY);
+  });
+});
+
+describe('the fire claim', () => {
+  it('moves a chore fired just before its slot past that slot, so it fires once', async () => {
+    // Added at 11:59:59.700 for noon: fireIfDue fires it 300ms early.
+    const r = chore({ next: NOW });
+    await fireReminder(env, r, NOW - 300, TZ);
+    expect(firings()).toHaveLength(1);
+    expect(row().next_fire_at).toBe(NOW + DAY);
+    for (const kind of [['weekly', '{"days":[3],"h":12,"mi":0}', 7 * DAY]]) {
+      sql.exec('DELETE FROM firings; DELETE FROM reminders');
+      const w = chore({ kind: kind[0], detail: kind[1], next: NOW });
+      await fireReminder(env, w, NOW - 300, TZ);
+      expect(row().next_fire_at).toBe(NOW + kind[2]);
+    }
+  });
+
+  it('loses to a /pause that landed after the cron read the chore', async () => {
+    const r = chore(); // read by the cron while unpaused
+    sql.exec('UPDATE reminders SET paused = 1 WHERE id = 8');
+    await fireReminder(env, r, NOW, TZ);
+    expect(firings()).toHaveLength(0);
+    expect(row().next_fire_at).toBe(NOW);
+    expect(calls.filter((c) => c.method === 'sendMessage')).toHaveLength(0);
+  });
+
+  it('loses to vacation mode that started after the cron read the chore', async () => {
+    const r = chore();
+    sql.prepare('UPDATE settings SET paused_until = ? WHERE chat_id = 1').run(NOW + 3 * DAY);
+    await fireReminder(env, r, NOW, TZ);
+    expect(firings()).toHaveLength(0);
+    expect(row().next_fire_at).toBe(NOW);
+  });
+
+  it('still fires once vacation is over', async () => {
+    const r = chore();
+    sql.prepare('UPDATE settings SET paused_until = ? WHERE chat_id = 1').run(NOW - MIN);
+    await fireReminder(env, r, NOW, TZ);
+    expect(firings()).toHaveLength(1);
+  });
+});
+
+describe('the editor’s new time', () => {
+  const TONIGHT_8 = NOW + 8 * HOUR;
+  it('keeps a done-early chore off tonight', async () => {
+    // Done early on tonight's dishes moved the slot to tomorrow 8pm.
+    const r = chore({ detail: '{"h":20,"mi":0}', next: TONIGHT_8 + DAY });
+    expect(await applyEditorChoice(env, r, 'time', '21', TZ)).toBeNull();
+    expect(row().next_fire_at).toBe(TONIGHT_8 + DAY + HOUR);
+    expect(JSON.parse(row().schedule_detail)).toMatchObject({ h: 21, mi: 0 });
+  });
+
+  it('keeps a postponed weekly chore on the day it was moved to', async () => {
+    // Every Wed 8pm, postponed to Friday 8pm.
+    const r = chore({ kind: 'weekly', detail: '{"days":[3],"h":20,"mi":0}', next: TONIGHT_8 + 2 * DAY });
+    await applyEditorChoice(env, r, 'time', '19:30', TZ);
+    expect(row().next_fire_at).toBe(TONIGHT_8 + 2 * DAY - 30 * MIN);
+  });
+
+  it('moves today’s slot within today, or to the next slot once the time has passed', async () => {
+    const r = chore({ detail: '{"h":20,"mi":0}', next: TONIGHT_8 });
+    await applyEditorChoice(env, r, 'time', '21', TZ);
+    expect(row().next_fire_at).toBe(TONIGHT_8 + HOUR);
+    await applyEditorChoice(env, row(), 'time', '8', TZ); // 8am today is gone
+    expect(row().next_fire_at).toBe(NOW - 4 * HOUR + DAY);
+  });
+});
+
+describe('the Mini App', () => {
+  const nick = { id: 2, first_name: 'Nick', username: 'nicholaswan' };
+  async function initData() {
+    const signed = { auth_date: String(Math.floor(Date.now() / 1000)), start_param: 'g1', user: JSON.stringify(nick) };
+    signed.hash = await signInitData('test', signed);
+    return new URLSearchParams(signed).toString();
+  }
+  async function post(path, raw) {
+    const tasks = [];
+    const response = await worker.fetch(new Request(`https://nag.test/api/app/${path}`, {
+      method: 'POST', headers: { Authorization: `tma ${await initData()}`, 'Content-Type': 'application/json' }, body: raw,
+    }), env, { waitUntil: (task) => tasks.push(task) });
+    for (let i = 0; i < tasks.length; i++) await tasks[i];
+    return { status: response.status, ...await response.json() };
+  }
+
+  it('refuses a body too big to be a form before asking Telegram or D1 anything', async () => {
+    const res = await post('chores', JSON.stringify({ text: `trash 7pm daily ${'x'.repeat(20000)}` }));
+    expect(res.status).toBe(413);
+    expect(res.ok).toBe(false);
+    expect(calls.filter((c) => c.method === 'getChatMember')).toHaveLength(0);
+    expect(sql.prepare('SELECT COUNT(*) n FROM reminders').get().n).toBe(0);
+  });
+
+  it('refuses a chore description far past the limit without parsing it', async () => {
+    const res = await post('chores', JSON.stringify({ text: `${'dust the shelf '.repeat(100)} 7pm daily` }));
+    expect(res.ok).toBe(false);
+    expect(res.message).toMatch(/200 characters or fewer/);
+    expect(sql.prepare('SELECT COUNT(*) n FROM reminders').get().n).toBe(0);
+  });
+
+  it('still adds an ordinary chore', async () => {
+    const res = await post('chores', JSON.stringify({ text: 'trash 7pm daily' }));
+    expect(res.ok).toBe(true);
+    expect(sql.prepare('SELECT text FROM reminders').get().text).toBe('trash');
+  });
+
+  it('treats a body that is not an object as empty', async () => {
+    const res = await post('chores', 'null');
+    expect(res.ok).toBe(false);
+    expect(res.message).toMatch(/Say what to nag about/);
+  });
+});
+
+// Start dates. "at" is a Singapore wall-clock time; sgt reads one back.
+const at = (iso) => Date.parse(`${iso}+08:00`);
+const sgt = (ms) => new Date(ms + 8 * HOUR).toISOString().slice(0, 16);
+const parsedAt = (iso, s) => parseRemind(s, `/chore ${s}`, [], at(iso), TZ);
+const refusal = (iso, s) => {
+  try {
+    parsedAt(iso, s);
+  } catch (e) {
+    expect(e).toBeInstanceOf(ParseError);
+    return e.message;
+  }
+  return null;
+};
+
+describe('a start date', () => {
+  it('that does not exist is refused, not rolled into the next month', () => {
+    expect(refusal('2026-11-25T12:00', 'dentist 31 apr 9am')).toBe('There\'s no 31 Apr.');
+    expect(refusal('2026-11-25T12:00', 'filter every month starting 31/6 9am')).toBe('There\'s no 31 Jun.');
+    expect(refusal('2026-11-25T12:00', 'x every month starting 30 feb 9am')).toBe('There\'s no 30 Feb.');
+    // The coming 29 Feb would be in 2027.
+    expect(refusal('2026-11-25T12:00', 'leap party feb 29 9am')).toBe('There\'s no 29 Feb in 2027.');
+    expect(refusal('2026-11-25T12:00', 'call 29 feb 2027 9am')).toBe('There\'s no 29 Feb 2027.');
+  });
+
+  it('typed in late December for early January means the coming January', () => {
+    // It used to be read as this year's: the fortnight began on 2 Jan 2026,
+    // so the chore first nagged the very next day.
+    expect(sgt(parsedAt('2026-12-31T12:00', 'bins every 2 weeks starting 2 jan 9am').firstFireAt)).toBe('2027-01-02T09:00');
+    expect(sgt(parsedAt('2026-12-20T12:00', 'x every 5 months starting 5 jan 9am').firstFireAt)).toBe('2027-01-05T09:00');
+  });
+
+  it('typed in January for late December is the cadence begun last month', () => {
+    // 20 Dec, 3 Jan, 17 Jan: not a chore that waits eleven months to start.
+    expect(sgt(parsedAt('2027-01-10T12:00', 'bins every 2 weeks starting 20 dec 9am').firstFireAt)).toBe('2027-01-17T09:00');
+  });
+
+  it('keeps a passed anchor this year when next year’s is still months off', () => {
+    expect(sgt(parsedAt('2026-09-05T12:00', 'x every 2 weeks starting 29 aug 9pm').firstFireAt)).toBe('2026-09-12T21:00');
+  });
+
+  it('takes a typed year, and leaves it out of the chore’s name', () => {
+    for (const s of ['call 5 jan 2027 9am', 'call jan 5, 2027 9am', 'call from 5/1/2027 9am']) {
+      const r = parsedAt('2026-12-20T12:00', s);
+      expect(r.text).toBe('call');
+      expect(sgt(r.firstFireAt)).toBe('2027-01-05T09:00');
+    }
+    expect(refusal('2026-12-20T12:00', 'call 5 jan 2026 9am')).toBe('That date has already passed.');
+  });
+
+  it('for a one-off that has just passed is refused, not moved a year on', () => {
+    expect(refusal('2026-12-15T10:00', 'call 15 dec 9am')).toBe('That time has already passed today.');
+    expect(refusal('2026-12-15T10:00', 'flu shot 1 dec 9am'))
+      .toBe('1 Dec has passed. Add the year if you mean next year\'s: 1 Dec 2027.');
+    expect(sgt(parsedAt('2026-12-15T10:00', 'flu shot 1 dec 2027 9am').firstFireAt)).toBe('2027-12-01T09:00');
+    // Long gone, it is next year's, as before.
+    expect(sgt(parsedAt('2026-08-10T12:00', 'passport from 3 jan 9am').firstFireAt)).toBe('2027-01-03T09:00');
+  });
+
+  it('starts a calendar chore on its own first slot on or after the date', () => {
+    // 29 Aug 2026 is a Saturday: the first Monday from then is the 31st.
+    expect(sgt(parsedAt('2026-08-10T12:00', 'x every mon starting 29 aug 9am').firstFireAt)).toBe('2026-08-31T09:00');
+    expect(sgt(parsedAt('2026-12-20T12:00', 'water every mon starting 5 jan 8am').firstFireAt)).toBe('2027-01-11T08:00');
+    expect(sgt(parsedAt('2026-08-10T12:00', 'rent on the 1st starting 15 sep 10am').firstFireAt)).toBe('2026-10-01T10:00');
+    expect(sgt(parsedAt('2026-08-10T12:00', 'x daily starting 29 aug 9am').firstFireAt)).toBe('2026-08-29T09:00');
+    // An interval's start date is its anchor, whatever the day.
+    expect(sgt(parsedAt('2026-08-10T12:00', 'x every 2 weeks starting 29 aug 9am').firstFireAt)).toBe('2026-08-29T09:00');
+  });
+});
+
+describe('the wizard', () => {
+  const nick = { id: 2, first_name: 'Nick', username: 'nicholaswan' };
+  let msgId = 10;
+  const say = (text, extra = {}) => handleUpdate(env, {
+    message: { message_id: msgId++, chat: { id: 1, type: 'supergroup' }, from: nick, text, ...extra },
+  });
+  const draft = () => sql.prepare('SELECT * FROM drafts ORDER BY id DESC LIMIT 1').get();
+  const tap = (data) => handleUpdate(env, { callback_query: {
+    id: 'cb', data, from: nick, message: { chat: { id: 1 }, message_id: draft().wizard_msg_id },
+  } });
+  const replyToWizard = (text) => {
+    const d = draft();
+    return say(text, { reply_to_message: d.wizard_msg_ephemeral
+      ? { message_id: 0, ephemeral_message_id: d.wizard_msg_id }
+      : { message_id: d.wizard_msg_id, chat: { id: 1 } } });
+  };
+  const made = () => sql.prepare('SELECT * FROM reminders ORDER BY id DESC LIMIT 1').get();
+
+  it('starts a month interval on its day of the month', async () => {
+    // Wed 25 Nov, noon: 8am today has gone. It used to nag tomorrow, the 26th,
+    // and then on the 25th of each month after.
+    await say('/chore rent monthly');
+    await tap(`w:${draft().id}:h8`);
+    expect(sgt(made().next_fire_at)).toBe('2026-12-25T08:00');
+    expect(JSON.parse(made().schedule_detail)).toMatchObject({ months: 1, dom: 25 });
+  });
+
+  it('gives "monthly tomorrow" tomorrow’s day of the month', async () => {
+    await say('/chore rent monthly tomorrow');
+    await tap(`w:${draft().id}:h8`);
+    expect(sgt(made().next_fire_at)).toBe('2026-11-26T08:00');
+    expect(JSON.parse(made().schedule_detail)).toMatchObject({ months: 1, dom: 26 });
+  });
+
+  it('keeps the day a typed reply names', async () => {
+    await say('/chore bins every 2 weeks');
+    await replyToWizard('sat 9am');
+    expect(made().text).toBe('bins');
+    expect(sgt(made().next_fire_at)).toBe('2026-11-28T09:00');
+    // A bare time is still the next slot.
+    await say('/chore mop every mon');
+    await replyToWizard('9am');
+    expect(sgt(made().next_fire_at)).toBe('2026-11-30T09:00');
+  });
+
+  it('starts on a stated date by the parser’s rule, year and weekday', async () => {
+    Date.now.mockReturnValue(at('2026-12-20T12:00'));
+    await say('/chore water every mon starting 5 jan');
+    const wizard = calls.find((c) => /When should Latte/.test(c.body.text || ''));
+    expect(wizard.body.text).toContain('starting 5 Jan 2027');
+    await tap(`w:${draft().id}:h8`);
+    expect(sgt(made().next_fire_at)).toBe('2027-01-11T08:00');
+  });
+});
+
+describe('a time a spring-forward skips', () => {
+  it('reads as the clock after the jump, not an hour early', () => {
+    const iso = (...a) => new Date(zonedEpoch(...a)).toISOString();
+    // Berlin skips 02:00–03:00 on Sun 29 Mar 2026: 02:30 is 03:30 CEST. It
+    // came back as 01:30 CET, as zones ahead of UTC did.
+    expect(iso(2026, 3, 29, 2, 30, 'Europe/Berlin')).toBe('2026-03-29T01:30:00.000Z');
+    // New York (behind UTC) already landed after the jump.
+    expect(iso(2026, 3, 8, 2, 30, 'America/New_York')).toBe('2026-03-08T07:30:00.000Z');
+    // A time that exists is untouched, on either side of the jump.
+    expect(iso(2026, 3, 29, 1, 30, 'Europe/Berlin')).toBe('2026-03-29T00:30:00.000Z');
+    expect(iso(2026, 3, 29, 3, 30, 'Europe/Berlin')).toBe('2026-03-29T01:30:00.000Z');
+  });
+
+  it('keeps a midnight chore alive where the clocks skip midnight', () => {
+    // Cairo and Beirut jump from 00:00 to 01:00. Midnight came back as 23:00
+    // the day before, nextOccurrence found no slot ahead, and the chore,
+    // taken for a one-off, stopped for good.
+    for (const tz of ['Africa/Cairo', 'Asia/Beirut']) {
+      let t = Date.UTC(2026, 0, 1);
+      let fires = 0;
+      while (t < Date.UTC(2027, 0, 1)) {
+        const next = nextOccurrence('daily', { h: 0, mi: 0 }, t, tz);
+        expect(next, `${tz} after ${new Date(t).toISOString()}`).not.toBeNull();
+        const a = localParts(t, tz);
+        const b = localParts(next, tz);
+        // Every fire is on the next local day.
+        expect(Date.UTC(b.y, b.mo - 1, b.d) - Date.UTC(a.y, a.mo - 1, a.d)).toBe(DAY);
+        t = next;
+        fires++;
+      }
+      expect(fires).toBeGreaterThanOrEqual(365);
+    }
+  });
+});

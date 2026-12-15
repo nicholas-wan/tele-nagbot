@@ -5,6 +5,9 @@ import { localParts, zonedEpoch, nextOccurrence, advanceOccurrence, DAY_NAMES } 
 
 export const DEFAULT_NAGS = [15, 30, 60];
 export const MAX_CHORE_TEXT = 200;
+// A nag pace is 1 minute to a day, the range the editor offers.
+export const MAX_NAG_MIN = 1440;
+export const clampNag = (n) => Math.min(MAX_NAG_MIN, Math.max(1, n));
 
 const DAY_INDEX = { sun: 0, mon: 1, tue: 2, wed: 3, thu: 4, fri: 5, sat: 6 };
 const DAY_WORD =
@@ -130,7 +133,9 @@ export function parseRemind(argsRaw, fullText, entities, nowMs, tz, nicknames = 
   let nagIntervals = DEFAULT_NAGS;
   const nagM = args.match(/\bnag:(\d+)\s*m?\b/i);
   if (nagM) {
-    const n = Math.max(1, +nagM[1]);
+    // 1 minute to a day, as the editor allows. Unbounded, "nag:99999999999999"
+    // pushed the next nag past the largest Date and the chore never fired.
+    const n = clampNag(+nagM[1]);
     nagIntervals = [n];
     args = args.replace(nagM[0], ' ');
   }
@@ -176,10 +181,13 @@ export function parseRemind(argsRaw, fullText, entities, nowMs, tz, nicknames = 
   // invite is almost certainly a date, and leaving it as title text once put
   // an event on the wrong day entirely. The numeric form keeps the prefix, so
   // prose like "split 3/4 of the boxes" stays prose.
+  // A typed year ("5 jan 2027", "jan 5, 2027", "5/1/2027") is part of the
+  // date; it used to be left behind in the chore's name, and ignored.
+  const YEAR = '(?:,?\\s+(20\\d{2})\\b)?';
   const dateM =
-    args.match(new RegExp(`\\b${startPrefix}?(\\d{1,2})(?:st|nd|rd|th)?\\s+(${MON_WORD})\\b\\.?`, 'i'))
-    || args.match(new RegExp(`\\b${startPrefix}?(${MON_WORD})\\b\\.?\\s+(\\d{1,2})(?:st|nd|rd|th)?\\b`, 'i'))
-    || args.match(new RegExp(`\\b${startPrefix}(\\d{1,2})/(\\d{1,2})\\b`, 'i'));
+    args.match(new RegExp(`\\b${startPrefix}?(\\d{1,2})(?:st|nd|rd|th)?\\s+(${MON_WORD})\\b\\.?${YEAR}`, 'i'))
+    || args.match(new RegExp(`\\b${startPrefix}?(${MON_WORD})\\b\\.?\\s+(\\d{1,2})(?:st|nd|rd|th)?\\b${YEAR}`, 'i'))
+    || args.match(new RegExp(`\\b${startPrefix}(\\d{1,2})/(\\d{1,2})(?:/(20\\d{2}))?\\b`, 'i'));
   if (dateM) {
     const a = dateM[1].toLowerCase();
     const b = dateM[2].toLowerCase();
@@ -189,7 +197,14 @@ export function parseRemind(argsRaw, fullText, entities, nowMs, tz, nicknames = 
       : MONTHS[b.slice(0, 3)] !== undefined ? MONTHS[b.slice(0, 3)]
       : +b - 1;
     if (dom >= 1 && dom <= 31 && mon >= 0 && mon <= 11) {
-      fromDate = { dom, mon };
+      const y = dateM[3] ? +dateM[3] : null;
+      // "31 apr" used to roll over to 1 May, and "starting 31 jun" moved a
+      // chore's whole cadence: a date that doesn't exist is refused. 29 Feb
+      // without a year is checked once its year is known (startYear).
+      if (dom > (y ? monthLength(y, mon) : MONTH_DAYS[mon])) {
+        throw new ParseError(`There's no ${dom} ${MONTH_SHORT[mon]}${y ? ` ${y}` : ''}.`);
+      }
+      fromDate = y ? { dom, mon, y } : { dom, mon };
       args = args.replace(dateM[0], ' ');
     }
   }
@@ -476,9 +491,10 @@ export function parseRemind(argsRaw, fullText, entities, nowMs, tz, nicknames = 
       // that day is decided here — not after a time arrives. Handing the wizard
       // a bare { months: 1 } reintroduced the February drift the moment the
       // draft became a chore, so the anchor rides along in the partial: the
-      // stated start date's day if there is one, else today's.
+      // stated start date's day if there is one ("rent monthly tomorrow":
+      // tomorrow's), else today's.
       if (kind === 'interval' && detail.months) {
-        detail.dom ??= fromDate ? fromDate.dom : localParts(nowMs, tz).d;
+        detail.dom ??= fromDate ? fromDate.dom : onDate ? onDate.d : localParts(nowMs, tz).d;
       }
       // Rotation is set on the detail only once a time is found, below, so
       // "/chore rotate dishes daily" reached the wizard without it and became
@@ -487,8 +503,9 @@ export function parseRemind(argsRaw, fullText, entities, nowMs, tz, nicknames = 
       const err = new NoTimeError('missing time');
       err.partial = { text, assigneeName, assigneeUserId, nagIntervals, kind, detail };
       // A stated date survives a missing time: "13 sep lunch" knows the day,
-      // which is enough for an all-day event even though it can't nag.
-      if (fromDate) err.partial.date = fromDate;
+      // which is enough for an all-day event even though it can't nag. Its year
+      // is settled now, as "tomorrow" is, not when the time arrives.
+      if (fromDate) err.partial.date = { ...fromDate, y: startYear(fromDate, kind, nowMs, tz) };
       if (startDay != null) err.partial.startDay = startDay;
       if (onDate) err.partial.onDate = onDate;
       throw err;
@@ -514,32 +531,8 @@ export function parseRemind(argsRaw, fullText, entities, nowMs, tz, nicknames = 
   if (fromDate) {
     // A stated calendar date wins over a weekday anchor: "every other saturday
     // starting 29 aug" begins on the 29th and repeats fortnightly from there.
-    const p = localParts(nowMs, tz);
     intendedDom = fromDate.dom;
-    firstFireAt = zonedEpoch(p.y, fromDate.mon + 1, fromDate.dom, h, mi, tz);
-    if (firstFireAt <= nowMs) {
-      if (kind === 'once') {
-        // A one-off date already gone this year means they mean next year's.
-        firstFireAt = zonedEpoch(p.y + 1, fromDate.mon + 1, fromDate.dom, h, mi, tz);
-      } else if (kind === 'interval') {
-        // A recurring chore's start date is the anchor its cadence counts from,
-        // not a first fire that has to be in the future: "every 2 weeks starting
-        // 29 aug" typed in September means the fortnight begun on the 29th, so
-        // step forward from that past anchor instead of jumping a whole year.
-        // advanceOccurrence does that jump arithmetically — walking it hop by
-        // hop cost ~31ms for a New Year's anchor typed in December, three times
-        // a Worker's CPU budget, so the webhook died and Telegram retried it
-        // forever.
-        if (detail.months) detail.dom = intendedDom;
-        const next = advanceOccurrence('interval', detail, firstFireAt, nowMs, tz);
-        if (next != null) firstFireAt = next;
-      } else {
-        // daily / weekly / monthly repeat on their own calendar terms, so a
-        // past anchor has nothing left to contribute.
-        const next = nextOccurrence(kind, detail, nowMs, tz);
-        if (next != null) firstFireAt = next;
-      }
-    }
+    firstFireAt = firstFireFromDate(fromDate, kind, detail, nowMs, tz);
   } else if (fromDay != null) {
     // Anchored start: first occurrence on the coming <weekday> at h:mi; the
     // recurring cadence (if any) continues from there.
@@ -650,4 +643,82 @@ function validateText(text) {
   if ([...text].length > MAX_CHORE_TEXT) {
     throw new ParseError(`Keep the chore description to ${MAX_CHORE_TEXT} characters or fewer.`);
   }
+}
+
+// ── Start dates ──────────────────────────────────────────────────────────────
+
+const MONTH_DAYS = [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+const MONTH_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const monthLength = (y, mon) => new Date(Date.UTC(y, mon + 1, 0)).getUTCDate();
+// How near a year's date must be to be the one meant over this year's.
+const NEAR_YEAR_MS = 92 * 86400000;
+
+// The year a start date { dom, mon, y? } means. A typed year is taken as it
+// is. A date without one used to be this calendar year's, always: "bins every
+// 2 weeks starting 2 jan" typed on 31 Dec began the day after, and "every mon
+// starting 5 jan" typed on 20 Dec began at once.
+//   A recurring chore's date is this year's — a passed one is the anchor its
+//   cadence counts from — unless next year's is under three months off ("2
+//   jan" in late December), or last year's was under three months ago
+//   ("starting 20 dec" typed in January is the cadence begun last month).
+//   A one-off's date is the next one ahead. One that passed within the last
+//   three months is refused, not taken as next year's: "call 15 dec 9am" sent
+//   at 10am on the 15th quietly became a call a year away.
+// h is the time the date is at, or null when it is not known yet (the wizard
+// asks for it): a one-off dated today is still ahead then.
+export function startYear(date, kind, nowMs, tz, h = null, mi = 0) {
+  const n = localParts(nowMs, tz);
+  const at = (y) => (h == null
+    ? zonedEpoch(y, date.mon + 1, Math.min(date.dom, monthLength(y, date.mon)), 23, 59, tz)
+    : zonedEpoch(y, date.mon + 1, Math.min(date.dom, monthLength(y, date.mon)), h, mi, tz));
+  let y = date.y;
+  if (!y) {
+    y = n.y;
+    const thisYear = at(y);
+    if (kind === 'once') {
+      if (thisYear <= nowMs) {
+        if (n.mo === date.mon + 1 && n.d === date.dom) throw new ParseError('That time has already passed today.');
+        if (nowMs - thisYear <= NEAR_YEAR_MS) {
+          const day = `${date.dom} ${MONTH_SHORT[date.mon]}`;
+          throw new ParseError(`${day} has passed. Add the year if you mean next year's: ${day} ${y + 1}.`);
+        }
+        y += 1;
+      }
+    } else if (thisYear <= nowMs && at(y + 1) - nowMs <= NEAR_YEAR_MS) {
+      y += 1;
+    } else if (thisYear > nowMs && nowMs - at(y - 1) <= NEAR_YEAR_MS) {
+      y -= 1;
+    }
+  }
+  if (date.dom > monthLength(y, date.mon)) throw new ParseError(`There's no ${date.dom} ${MONTH_SHORT[date.mon]} in ${y}.`);
+  return y;
+}
+
+// The first fire of a chore that names a start date, at detail's h:mi. Shared
+// with the wizard, which gets the time later.
+//   once: that moment, which must still be ahead.
+//   interval: the date is the anchor the cadence counts from, so a passed one
+//     steps forward by whole hops ("every 2 weeks starting 29 aug" typed in
+//     September is the fortnight begun on the 29th). advanceOccurrence does
+//     that arithmetically: walking it hop by hop cost ~31ms for a New Year's
+//     anchor typed in December, three times a Worker's CPU budget.
+//   daily / weekly / monthly: their own first slot on or after the date. The
+//     date itself used to be the first fire even off the schedule — "every
+//     mon starting 29 aug" nagged on Saturday the 29th. A passed date has
+//     nothing left to contribute.
+export function firstFireFromDate(date, kind, detail, nowMs, tz) {
+  const mi = detail.mi || 0;
+  const y = startYear(date, kind, nowMs, tz, detail.h, mi);
+  const anchor = zonedEpoch(y, date.mon + 1, date.dom, detail.h, mi, tz);
+  if (kind === 'once') {
+    if (anchor <= nowMs) throw new ParseError('That date has already passed.');
+    return anchor;
+  }
+  if (kind === 'interval') {
+    if (anchor > nowMs) return anchor;
+    const d = detail.months ? { ...detail, dom: date.dom } : detail;
+    return advanceOccurrence('interval', d, anchor, nowMs, tz) ?? anchor;
+  }
+  const dayStart = zonedEpoch(y, date.mon + 1, date.dom, 0, 0, tz);
+  return nextOccurrence(kind, detail, Math.max(nowMs, dayStart - 1), tz) ?? anchor;
 }

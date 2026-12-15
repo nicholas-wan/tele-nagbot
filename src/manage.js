@@ -142,18 +142,26 @@ export async function editorPlan(env, r, kind, value, tz, { members = null } = {
     const minute = clock && clock[2] ? Number(clock[2]) : 0;
     if (!clock || hour > 23 || minute > 59) return { problem: 'Not a valid hour or time.' };
     const detail = { ...JSON.parse(r.schedule_detail), h: hour, mi: minute };
+    const now = Date.now();
+    const dated = r.schedule_kind === 'once' || r.schedule_kind === 'interval';
     let next;
-    if (r.schedule_kind === 'once' || (r.schedule_kind === 'interval' && r.next_fire_at)) {
-      // Anchored to a date rather than to a calendar rule: a one-off set for
-      // next Friday stays on Friday, and an interval chore must not be pushed
-      // a whole gap out. Keep the date (today, for a one-off with no date
-      // left); if the new time has already passed on it, take the next slot.
-      const f = localParts(r.next_fire_at || Date.now(), tz);
+    if (r.next_fire_at != null || r.schedule_kind === 'once') {
+      // A new time is a new time, not a new day: keep the slot's date (today,
+      // for a one-off with no date left). A one-off set for next Friday stays
+      // on Friday and an interval chore is not pushed a whole gap out. For the
+      // calendar kinds the slot already says what the household did to it:
+      // done early, skipped or postponed puts it past today, and working the
+      // slot out again from the rule undid that — 🌅 Done early on tonight's
+      // dishes, then 8pm → 9pm, and the dishes nagged again tonight.
+      const f = localParts(r.next_fire_at || now, tz);
       next = zonedEpoch(f.y, f.mo, f.d, hour, minute, tz);
-      if (next <= Date.now()) next = nextOccurrence('daily', { h: hour, mi: minute }, Date.now(), tz);
+      // The new time has already passed on that date: the next slot after now.
+      if (next <= now) {
+        next = dated ? nextOccurrence('daily', { h: hour, mi: minute }, now, tz)
+          : nextOccurrence(r.schedule_kind, detail, now, tz);
+      }
     } else {
-      // daily / weekly / monthly regenerate their own next slot from the rule.
-      next = nextOccurrence(r.schedule_kind, detail, Date.now(), tz);
+      next = nextOccurrence(r.schedule_kind, detail, now, tz);
     }
     return write([env.DB.prepare(
       'UPDATE reminders SET schedule_detail = ?, next_fire_at = ? WHERE id = ? AND next_fire_at IS ?'

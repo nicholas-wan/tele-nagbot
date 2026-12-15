@@ -26,7 +26,7 @@ import {
   reminderInsert, deleteReminder, removalStatements, removeReminder, restoreReminder, fireIfDue,
   setReminderPaused, undoReads, undoCompletion, undoEarly, restoredLog,
 } from './chores.js';
-import { parseRemind, ParseError, NoTimeError, DEFAULT_NAGS } from './parse.js';
+import { parseRemind, ParseError, NoTimeError, DEFAULT_NAGS, MAX_CHORE_TEXT } from './parse.js';
 import { choreStatsStatements, choreStatsFrom, streakStatement, streakFrom, outright } from './stats.js';
 import { bonusLine } from './bonus.js';
 import { parentChoicesIn, setParent } from './nesting.js';
@@ -182,9 +182,24 @@ function statsGate(env, chatId, tz, view) {
   };
 }
 
+// The page sends a few short fields at a time. Anything bigger is refused
+// before it is parsed, written to the log or answered with a D1 read or a
+// Telegram membership check.
+const MAX_BODY_BYTES = 16 * 1024;
+const TOO_BIG = Symbol('too big');
+// What the add form may hand the parser: a chore name (MAX_CHORE_TEXT) plus
+// its schedule words. The parser's cost grows faster than the text, and a
+// Telegram message caps the chat's /chore at 4096 characters; the form had
+// no cap at all, so 100 KB of text held the Worker for seconds.
+const MAX_ADD_TEXT = 1000;
+
 async function readBody(request) {
+  if (Number(request.headers.get('content-length')) > MAX_BODY_BYTES) return TOO_BIG;
   try {
-    return await request.json();
+    const text = await request.text();
+    if (new TextEncoder().encode(text).length > MAX_BODY_BYTES) return TOO_BIG;
+    const body = JSON.parse(text);
+    return body && typeof body === 'object' ? body : {};
   } catch {
     return {};
   }
@@ -462,6 +477,9 @@ const routes = [
   ['POST', /^chores$/, async ({ env, chatId, tz, user, body, now, gate, pending }) => {
     const args = String(body.text || '').trim();
     if (!args) return json({ ok: false, message: 'Say what to nag about and when — e.g. trash 7pm daily.' });
+    if ([...args].length > MAX_ADD_TEXT) {
+      return json({ ok: false, message: `Keep the chore description to ${MAX_CHORE_TEXT} characters or fewer.` });
+    }
     let p;
     try {
       p = parseRemind(args, args, [], now, tz, nicknames(env));
@@ -647,9 +665,10 @@ export async function handleMiniAppApi(request, env, path, now = Date.now(), ctx
     if (kind === 'vouchers' && !vouchersReady(env)) return json(VOUCHERS_OFF);
     // A voucher link typed into a chore's name would be drawn on the pinned
     // board for the whole group: only the Vouchers tab takes one.
-    const input = method === 'POST' ? readBody(request) : {};
+    const input = method === 'POST' ? await readBody(request) : {};
+    if (input === TOO_BIG) return json({ ok: false, message: 'That’s too much to send at once.' }, 413);
     if (method === 'POST' && kind !== 'vouchers') {
-      const sent = JSON.stringify(await input);
+      const sent = JSON.stringify(input);
       if (/voucher\.redeem\.gov\.sg/i.test(sent)) {
         return json({ ok: false, message: 'That’s a voucher link. Add it on the Vouchers tab instead, so it stays private.' });
       }

@@ -501,6 +501,28 @@ describe('chat UX', () => {
     expect(reply.body.ephemeral_message_parameters?.receiver_user_id).toBe(2);
   });
 
+  // Only "/word" followed by a space or the end is a command, as Telegram reads
+  // one. A message that merely starts with a slash is someone talking.
+  it('leaves a message that only starts with a slash alone', async () => {
+    const env = { BOT_TOKEN: 'token', ALLOWED_CHATS: '1', DB: dbForDashboard() };
+    for (const text of ['/r/singapore has a thread on this', '/home/nick/notes.txt is where it is']) {
+      calls.length = 0;
+      await handleUpdate(env, {
+        message: { message_id: 5, chat: { id: 1 }, from: { id: 2, first_name: 'Nick' }, text },
+      });
+      expect(calls.some((c) => c.url.endsWith('/deleteMessage'))).toBe(false);
+      expect(calls.some((c) => c.url.endsWith('/sendMessage'))).toBe(false);
+    }
+  });
+
+  it('still reads a command whose text starts on the next line', async () => {
+    const env = { BOT_TOKEN: 'token', ALLOWED_CHATS: '1', DB: dbForDashboard() };
+    await handleUpdate(env, {
+      message: { message_id: 5, chat: { id: 1 }, from: { id: 2, first_name: 'Nick' }, text: '/help\nmore' },
+    });
+    expect(calls.find((c) => c.url.endsWith('/sendMessage')).body.text).toContain('More controls');
+  });
+
   it('shows exact date choices and Cancel without redundant timezone copy', async () => {
     const env = { BOT_TOKEN: 'token', ALLOWED_CHATS: '1', DB: dbForDashboard() };
     await handleUpdate(env, {
@@ -978,6 +1000,6 @@ describe('the wizard keeps a stated start date', () => {
     // The draft carries the anchor the wizard will need: the day of month for
     // the cadence, and the start date for the first fire.
     const draft = runs.find((u) => u.sql.includes('INSERT INTO drafts'));
-    expect(JSON.parse(draft.args[5])).toEqual({ months: 1, dom: 31, startDate: { dom: 31, mon: 0 } });
+    expect(JSON.parse(draft.args[5])).toEqual({ months: 1, dom: 31, startDate: { dom: 31, mon: 0, y: 2026 } });
   });
 });

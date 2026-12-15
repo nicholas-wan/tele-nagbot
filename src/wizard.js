@@ -4,8 +4,8 @@
 
 import { sendPrivate, deleteMessage, esc, mentionHtml, editRef, deleteRef, msgRef,
          answerCallback, isPublicMessage, keepSourceMessage, okButton } from './tg.js';
-import { nextOccurrence, advanceOccurrence, localParts, zonedEpoch, fmtTime, DAY_NAMES } from './time.js';
-import { parseRemind, ParseError, NoTimeError, DEFAULT_NAGS, refusalHtml } from './parse.js';
+import { nextOccurrence, localParts, zonedEpoch, fmtTime, DAY_NAMES } from './time.js';
+import { parseRemind, ParseError, NoTimeError, DEFAULT_NAGS, refusalHtml, firstFireFromDate } from './parse.js';
 import { suggestSchedule } from './ai.js';
 import { getTz, senderName, nicknames } from './household.js';
 import { createFromDraft, confirmNewChore, undoButtons, fireIfDue } from './chores.js';
@@ -190,7 +190,10 @@ function wizardNote(partial, now, tz) {
   else if (partial.kind === 'interval') bits.push(intervalWords(d));
   else if (partial.kind === 'daily') bits.push('daily');
   const lead = partial.kind === 'once' ? '' : 'starting ';
-  if (partial.date) bits.push(`${lead}${partial.date.dom} ${MONTH_NAMES[partial.date.mon]}`);
+  if (partial.date) {
+    const { dom, mon, y } = partial.date;
+    bits.push(`${lead}${dom} ${MONTH_NAMES[mon]}${y && y !== localParts(now, tz).y ? ` ${y}` : ''}`);
+  }
   else if (partial.onDate) {
     const n = localParts(now, tz);
     const today = partial.onDate.d === n.d && partial.onDate.mo === n.mo;
@@ -239,22 +242,31 @@ function constrainedFirstFire(draft, kind, detail, now, tz) {
     return at > now ? at : null;
   }
   if (startDay != null) return nextOccurrence('weekly', { ...detail, days: [startDay] }, now, tz);
-  return nextOccurrence(kind === 'interval' || kind === 'once' ? 'daily' : kind, detail, now, tz);
+  if (kind === 'interval') return intervalFirstFire(detail, now, tz);
+  return nextOccurrence(kind === 'once' ? 'daily' : kind, detail, now, tz);
+}
+
+// An interval's first fire with no date to start on, the parser's rule: a
+// month interval on its day of the month (the draft always carries one), a
+// day interval at the next h:mi slot. Month intervals took the next slot too,
+// so "rent monthly" answered at 10pm on the 15th first nagged on the 16th and
+// then on the 15th of every month after.
+function intervalFirstFire(detail, now, tz) {
+  return detail.months && detail.dom != null
+    ? nextOccurrence('monthly', { dom: detail.dom, h: detail.h, mi: detail.mi || 0 }, now, tz)
+    : nextOccurrence('daily', { h: detail.h, mi: detail.mi || 0 }, now, tz);
 }
 
 // First fire for a draft that named a start date: that date at the chosen
-// time. Already past, and it follows the same rule parse.js does — roll the
-// cadence forward from the anchor rather than jumping a whole year.
+// time, by the parser's own rule (firstFireFromDate), or null when that can't
+// be ahead any more.
 function anchoredFirstFire(startDate, kind, detail, now, tz) {
-  const p = localParts(now, tz);
-  const mi = detail.mi || 0;
-  const at = zonedEpoch(p.y, startDate.mon + 1, startDate.dom, detail.h, mi, tz);
-  if (at > now) return at;
-  if (kind === 'once') return zonedEpoch(p.y + 1, startDate.mon + 1, startDate.dom, detail.h, mi, tz);
-  const next = kind === 'interval'
-    ? advanceOccurrence('interval', detail, at, now, tz)
-    : nextOccurrence(kind, detail, now, tz);
-  return next != null ? next : at;
+  try {
+    return firstFireFromDate(startDate, kind, detail, now, tz);
+  } catch (error) {
+    if (error instanceof ParseError) return null;
+    throw error;
+  }
 }
 
 // "rotate" rides in the draft's detail. A schedule rebuilt from a preset, the
@@ -370,11 +382,21 @@ export async function tryDraftTime(env, msg, ctx, replyRef) {
   if (kind === 'once' && draft.schedule_kind !== 'once' && parsed.detail.h != null) {
     kind = draft.schedule_kind;
     detail = { ...draftDetail, h: parsed.detail.h, mi: parsed.detail.mi };
-    // Interval first occurrence: the next h:mi slot (the parser's rule) — an
-    // interval nextOccurrence would put the FIRST fire a whole gap away.
-    firstFireAt = kind === 'interval'
-      ? nextOccurrence('daily', { h: detail.h, mi: detail.mi }, now, tz)
-      : nextOccurrence(kind, detail, now, tz);
+    // A reply that names a day ("sat 9am", "tomorrow 9am") starts the chore
+    // then; it used to keep only the clock time. The parsed one-off is later
+    // than the next h:mi slot exactly when the reply named a day.
+    const named = parsed.firstFireAt > nextOccurrence('daily', { h: detail.h, mi: detail.mi }, now, tz)
+      ? parsed.firstFireAt : null;
+    if (kind === 'interval') {
+      // An interval's first occurrence is the next slot (an interval
+      // nextOccurrence would put it a whole gap away), or the day named. A
+      // month interval then repeats on that day.
+      firstFireAt = named || intervalFirstFire(detail, now, tz);
+      if (named && detail.months) detail.dom = localParts(named, tz).d;
+    } else {
+      const p = named && localParts(named, tz);
+      firstFireAt = nextOccurrence(kind, detail, named ? zonedEpoch(p.y, p.mo, p.d, 0, 0, tz) - 1 : now, tz);
+    }
   }
   // A draft that named a start date starts on it, once the missing time
   // arrives — a typed clock time says when, not which day. A relative reply
@@ -471,7 +493,7 @@ export async function handleWizardCallback(env, cb, ctx, ref) {
     const firstFireAt = ai.kind === 'once' ? ai.firstFireAt
       // Interval first occurrence: the next h:mi slot, not a full gap out.
       : ai.kind === 'interval'
-        ? nextOccurrence('daily', { h: ai.detail.h, mi: ai.detail.mi }, Date.now(), tz)
+        ? intervalFirstFire(ai.detail, Date.now(), tz)
         : nextOccurrence(ai.kind, ai.detail, Date.now(), tz);
     sched = { kind: ai.kind, detail: keepRotate(ai.detail, draftSchedule(draft).detail), firstFireAt };
   } else {

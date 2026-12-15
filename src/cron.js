@@ -4,7 +4,7 @@
 import { sendMessage, deleteMessage, editMessage, esc, mentionHtml, deleteEphemeral, okButton } from './tg.js';
 import { getTz, isScored, primeTz } from './household.js';
 import { nagButtons, nagHtml, overdueHtml, nagChat, replaceNag, deleteNag, isOverdue,
-         OVERDUE_NAG_MIN } from './nag.js';
+         OVERDUE_NAG_MIN, nagGap } from './nag.js';
 import { updateDashboard, deferBoards, flushBoards, checkBoardOnTop } from './dashboard.js';
 import { drawPad } from './quick.js';
 import { choreStats, winnerStreak, tallyText } from './stats.js';
@@ -598,12 +598,11 @@ export async function renagPending(env, now, paused = null) {
       // Not due yet (a NULL next_nag_at is due: see the clause above).
       if (f.next_nag_at != null && f.next_nag_at > now) continue;
 
-      const intervals = JSON.parse(r.nag_intervals);
       const nagCount = f.nag_count + 1;
-      // Never below a minute: a row poisoned with [null] or [0] (the editor
-      // once stored any value it was handed) re-nagged every tick forever.
-      const interval = overdue ? OVERDUE_NAG_MIN
-        : Math.max(1, Number(intervals[Math.min(nagCount, intervals.length - 1)]) || 15);
+      // nagGap holds the pace to 1 minute .. 1 day: a row poisoned with [null]
+      // or [0] (the editor once stored any value it was handed) re-nagged
+      // every tick forever.
+      const interval = overdue ? OVERDUE_NAG_MIN : nagGap(r.nag_intervals, nagCount);
       // Claim this re-nag before any sends: an overlapping cron tick loses the
       // compare-and-swap, and a Done/snooze landing mid-send isn't clobbered.
       // The chore was read at the top of the tick, so the claim also checks it

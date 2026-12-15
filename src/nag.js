@@ -9,6 +9,7 @@ import { isScored } from './household.js';
 import { coverChildren, coverLine, nestedReads } from './nesting.js';
 import { updateDashboard, later, fmtWhen, fmtSince } from './dashboard.js';
 import { nagLine } from './nag-lines.js';
+import { DEFAULT_NAGS, clampNag } from './parse.js';
 
 export const MAX_SNOOZES = 3;
 // How long a nag has before it counts as overdue. Nothing expires at this
@@ -19,6 +20,19 @@ export const MAX_SNOOZES = 3;
 // "expired unclaimed" — a chore nobody had marked done simply vanished.
 export const EXPIRE_AFTER_MS = 24 * 3600000;
 export const OVERDUE_NAG_MIN = 60;
+
+// Minutes to wait before nag number i (0 is the first re-nag) of a chore, read
+// from its stored nag_intervals and held to 1 minute .. 1 day whatever the row
+// holds. A row poisoned with [0] or [null] once re-nagged every tick, and one
+// with a huge pace pushed next_nag_at past the largest Date, so the quiet-hours
+// check threw and the chore never fired.
+export function nagGap(nagIntervals, i = 0) {
+  let list = null;
+  try { list = JSON.parse(nagIntervals); } catch { /* a broken row: the default pace */ }
+  if (!Array.isArray(list) || !list.length) list = DEFAULT_NAGS;
+  const n = Number(list[Math.min(i, list.length - 1)]);
+  return Number.isFinite(n) && n > 0 ? clampNag(n) : DEFAULT_NAGS[0];
+}
 
 export const emptyKeyboard = () => ({ inline_keyboard: [] });
 

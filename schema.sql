@@ -78,7 +78,7 @@ CREATE TABLE IF NOT EXISTS settings (
   last_weekly TEXT,                     -- local Y-M-D of the last Sunday recap sent
   dashboard_msg_id INTEGER,             -- pinned "outstanding chores" message
   paused_until INTEGER,                 -- vacation mode: everything muted until this UTC ms
-  quick_msg_id INTEGER,                 -- pinned quick-log pad (0004_quick_taps.sql)
+  quick_msg_id INTEGER,                 -- the quick log pad, under the board; not pinned since 30 Nov 2026 (0004_quick_taps.sql)
   voucher_msg_id INTEGER                -- pinned voucher balances (0005_voucher_links.sql)
 );
 
@@ -92,8 +92,9 @@ CREATE TABLE IF NOT EXISTS quick_taps (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_quick_taps_chat_text ON quick_taps (chat_id, text COLLATE NOCASE);
 
--- Group members seen by the bot; dm_ok means they opened a DM line (/start),
--- letting chores assigned to them nag their private chat instead of the group.
+-- Group members seen by the bot: the household roster, and who an assigned
+-- (ephemeral) nag is addressed to. dm_ok is vestigial: nags no longer go to
+-- DMs, and nothing writes or reads it.
 CREATE TABLE IF NOT EXISTS members (
   chat_id INTEGER NOT NULL,
   user_id INTEGER NOT NULL,

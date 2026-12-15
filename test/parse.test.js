@@ -262,10 +262,12 @@ describe('fortnightly weekdays and calendar start dates', () => {
   // The roll-forward used to walk the cadence one hop at a time, capped at 400.
   // "every other day starting 1 jan" typed in late December cost ~31ms of CPU —
   // three times a Worker's budget — so the webhook died mid-parse and Telegram
-  // retried the same update for ever.
+  // retried the same update for ever. Since 15 Dec 2026 "1 jan" typed in late
+  // December is the coming one (start dates, below), so the old anchor takes
+  // its year.
   it('rolls an anchor most of a year old without walking it', () => {
     const dec = Date.UTC(2026, 11, 30, 4, 0); // Wed 30 Dec 2026, noon SGT
-    const s = 'mop every other day starting 1 jan 9am';
+    const s = 'mop every other day starting 1 jan 2026 9am';
     const t0 = performance.now();
     const r = parseRemind(s, `/chore ${s}`, [], dec, 'Asia/Singapore');
     const elapsed = performance.now() - t0;
@@ -310,7 +312,9 @@ describe('fortnightly weekdays and calendar start dates', () => {
       expect(e.partial.text).toBe('rent');
       expect(e.partial.kind).toBe('interval');
       expect(e.partial.detail).toMatchObject({ months: 1, dom: 31 });
-      expect(e.partial.date).toEqual({ dom: 31, mon: 0 });
+      // Its year is settled at parse time: 31 Jan 2027 is over three months
+      // off on 10 Aug, so this year's, the anchor already passed.
+      expect(e.partial.date).toEqual({ dom: 31, mon: 0, y: 2026 });
     }
   });
 
